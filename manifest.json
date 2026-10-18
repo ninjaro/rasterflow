@@ -1,0 +1,81 @@
+{
+  "id": "rasterflow",
+  "description": "Shared SVG raster preparation and demand scheduling.",
+  "version": "0.1.0",
+  "cpp_standard": 20,
+  "facade": "core:core",
+  "install_artifacts": [
+    "core:core",
+    "qt:qt"
+  ],
+  "artifacts": [
+    {
+      "id": "core:core",
+      "kind": "static_lib",
+      "name": "rasterflow_core",
+      "root": "core",
+      "owns": [
+        "include",
+        "src"
+      ]
+    },
+    {
+      "id": "core_tests:tests",
+      "kind": "exe",
+      "name": "rasterflow_core_tests",
+      "root": "core",
+      "owns": [
+        "tests"
+      ],
+      "entry": "tests/scheduler_tests.cpp",
+      "dependencies": [
+        "core:core"
+      ],
+      "tests": {
+        "qttest": false
+      }
+    },
+    {
+      "id": "qt:qt",
+      "kind": "static_lib",
+      "name": "rasterflow_qt",
+      "root": "app",
+      "owns": [
+        "include",
+        "src"
+      ],
+      "dependencies": [
+        "core:core"
+      ],
+      "packages": {
+        "qt": [
+          "Core",
+          "Gui",
+          "Svg",
+          "Concurrent"
+        ]
+      }
+    },
+    {
+      "id": "qt_tests:tests",
+      "kind": "qt_app",
+      "name": "rasterflow_qt_tests",
+      "root": "app",
+      "owns": [
+        "tests"
+      ],
+      "entry": "tests/image_service_tests.cpp",
+      "dependencies": [
+        "qt:qt"
+      ],
+      "packages": {
+        "qt": [
+          "Test"
+        ]
+      },
+      "tests": {
+        "qttest": true
+      }
+    }
+  ]
+}

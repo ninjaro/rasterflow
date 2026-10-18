@@ -1,0 +1,518 @@
+#include "rasterflow/scheduler.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+
+namespace rasterflow {
+pixel_size normalized_size(
+    double width, double height, double height_width_ratio, double headroom
+) {
+    if (!std::isfinite(width) || !std::isfinite(height)
+        || !std::isfinite(height_width_ratio) || !std::isfinite(headroom)
+        || width <= 0 || height <= 0 || height_width_ratio <= 0
+        || headroom <= 1) {
+        throw std::invalid_argument("invalid physical raster geometry");
+    }
+    const double normalized_width
+        = std::max(width, height / height_width_ratio);
+    const double normalized_height = normalized_width * height_width_ratio;
+    const double target_width = std::ceil(headroom * normalized_width);
+    const double target_height = std::ceil(headroom * normalized_height);
+    constexpr double maximum = std::numeric_limits<int>::max();
+    if (target_width > maximum || target_height > maximum
+        || target_width <= width || target_height <= height) {
+        throw std::overflow_error(
+            "physical raster geometry exceeds integer pixels"
+        );
+    }
+    return { static_cast<int>(target_width), static_cast<int>(target_height) };
+}
+
+bool satisfies(pixel_size raster, pixel_size requested) {
+    return requested.width > 0 && requested.height > 0
+        && raster.width > requested.width && raster.height > requested.height;
+}
+
+std::uint64_t pixel_bytes(pixel_size size) {
+    if (size.width <= 0 || size.height <= 0) {
+        return 0;
+    }
+    // int dimensions cannot overflow uint64_t at four bytes per pixel.
+    return static_cast<std::uint64_t>(size.width)
+        * static_cast<std::uint64_t>(size.height) * 4;
+}
+
+scheduler::scheduler(scheduler_limits limits)
+    : limits_(limits) {
+    if (limits_.maximum_jobs == 0) {
+        throw std::invalid_argument("maximum_jobs must be positive");
+    }
+}
+
+consumer_handle scheduler::create_consumer() {
+    const auto handle = next_consumer_++;
+    consumers_.emplace(handle, std::vector<image_demand> {});
+    return handle;
+}
+
+void scheduler::prepare_source(
+    std::string source_id, std::uint64_t working_bytes, std::int64_t now_us
+) {
+    if (source_id.empty()) {
+        throw std::invalid_argument("missing source identity");
+    }
+    auto& source = sources_[std::move(source_id)];
+    if (!source.running) {
+        source = { working_bytes, now_us, std::nullopt, false, false };
+    }
+}
+
+void scheduler::forget_source(const std::string& source_id) {
+    const auto source = sources_.find(source_id);
+    if (source != sources_.end() && !source->second.running) {
+        sources_.erase(source);
+    }
+}
+
+void scheduler::replace_desired(
+    consumer_handle consumer, std::vector<image_demand> desired,
+    std::int64_t now_us
+) {
+    if (!consumers_.contains(consumer)) {
+        throw std::invalid_argument("unknown consumer");
+    }
+    // Validate the whole replacement before changing live demand.
+    std::map<resource_id, double> ratios;
+    for (const auto& item : desired) {
+        if (item.resource.source_id.empty()) {
+            throw std::invalid_argument("missing immutable source identity");
+        }
+        static_cast<void>(normalized_size(
+            item.physical_size.width, item.physical_size.height,
+            item.height_width_ratio
+        ));
+        const auto [ratio, inserted]
+            = ratios.emplace(item.resource, item.height_width_ratio);
+        if (!inserted && ratio->second != item.height_width_ratio) {
+            throw std::invalid_argument("inconsistent resource aspect ratio");
+        }
+        for (const auto& old : demand_for(item.resource)) {
+            if (old.height_width_ratio != item.height_width_ratio) {
+                throw std::invalid_argument("inconsistent resource aspect ratio"
+                );
+            }
+        }
+    }
+    for (const auto& item : desired) {
+        auto& state = resources_[item.resource];
+        state.failed = false;
+        state.touched_us = now_us;
+    }
+    consumers_.at(consumer) = std::move(desired);
+    reconcile(now_us);
+}
+
+void scheduler::retire_consumer(consumer_handle consumer, std::int64_t now_us) {
+    consumers_.erase(consumer);
+    reconcile(now_us);
+}
+
+std::vector<image_demand> scheduler::demand_for(const resource_id& id) const {
+    std::vector<image_demand> result;
+    for (const auto& [consumer, desired] : consumers_) {
+        static_cast<void>(consumer);
+        for (const auto& item : desired) {
+            if (item.resource == id) {
+                result.push_back(item);
+            }
+        }
+    }
+    return result;
+}
+
+pixel_size scheduler::target_for(const std::vector<image_demand>& demand) {
+    pixel_size result;
+    for (const auto& item : demand) {
+        const auto target = normalized_size(
+            item.physical_size.width, item.physical_size.height,
+            item.height_width_ratio
+        );
+        result.width = std::max(result.width, target.width);
+        result.height = std::max(result.height, target.height);
+    }
+    return result;
+}
+
+void scheduler::reconcile(std::int64_t now_us) {
+    for (auto& [id, state] : resources_) {
+        const auto demand = demand_for(id);
+        if (demand.empty()) {
+            if (state.running) {
+                state.cancel_requested = true;
+            }
+            state.queued_us = 0;
+        } else if (!state.running && !state.failed) {
+            const bool usable
+                = state.ready
+                && std::ranges::all_of(demand, [&state](const auto& item) {
+                       return satisfies(*state.ready, item.physical_size);
+                   });
+            // Request replacement before crossing the strict quality floor.
+            const auto target = target_for(demand);
+            const bool near_floor = state.ready
+                && (static_cast<double>(target.width)
+                        > state.ready->width * 1.12
+                    || static_cast<double>(target.height)
+                        > state.ready->height * 1.12);
+            const bool oversized = state.ready
+                && state.ready->width > target.width * 1.5
+                && state.ready->height > target.height * 1.5;
+            if ((!usable || near_floor || oversized) && state.queued_us == 0) {
+                state.queued_us = now_us;
+            } else if (usable && !near_floor && !oversized) {
+                state.queued_us = 0;
+            }
+        }
+    }
+    trim();
+}
+
+std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
+    reconcile(now_us);
+
+    struct candidate {
+        resource_id id;
+        bool background {};
+        int priority {};
+        std::int64_t latest_start {};
+        std::size_t fan_out {};
+        std::int64_t queued_us {};
+        bool prepares_source {};
+        pixel_size target {};
+    };
+
+    std::vector<candidate> candidates;
+    const bool resident_pressure
+        = observations().resident_bytes > limits_.resident_bytes;
+    for (const auto& [id, state] : resources_) {
+        if (state.running || state.failed) {
+            continue;
+        }
+        const auto source = sources_.find(id.source_id);
+        if (source != sources_.end()
+            && (!source->second.finished || source->second.failed))
+            continue;
+        const auto demand = demand_for(id);
+        if (demand.empty()) {
+            continue;
+        }
+        const auto needs_work = [&state](
+                                    const std::vector<image_demand>& items,
+                                    bool include_downsize
+                                ) {
+            const auto target = target_for(items);
+            return !state.ready
+                || !std::ranges::all_of(
+                    items,
+                    [&state](const auto& item) {
+                        return satisfies(*state.ready, item.physical_size);
+                    }
+                )
+                || target.width > state.ready->width * 1.12
+                || target.height > state.ready->height * 1.12
+                || (include_downsize && state.ready->width > target.width * 1.5
+                    && state.ready->height > target.height * 1.5);
+        };
+        std::vector<image_demand> required;
+        for (const auto& item : demand)
+            if (item.required)
+                required.push_back(item);
+        const bool reduce_speculative_size = resident_pressure && state.ready
+            && !required.empty()
+            && pixel_bytes(target_for(required)) < state.bytes;
+        if (!needs_work(demand, true) && !reduce_speculative_size)
+            continue;
+        const bool required_first
+            = !required.empty() && needs_work(required, false);
+        // A large speculative size must not delay first useful pixels. Once
+        // required sizes are satisfied, speculative growth and downsizing are
+        // background work. Neither borrows the priority of a satisfied required
+        // consumer. Under residency pressure, keep the required size rather
+        // than allowing speculative growth to pin a larger shared master.
+        const auto& work
+            = required_first || reduce_speculative_size ? required : demand;
+        candidate next { id,
+                         !required_first,
+                         std::numeric_limits<int>::min(),
+                         std::numeric_limits<std::int64_t>::max(),
+                         work.size(),
+                         state.queued_us == 0 ? now_us : state.queued_us,
+                         false,
+                         target_for(work) };
+        for (const auto& item : work) {
+            next.priority = std::max(next.priority, item.priority);
+            if (item.deadline_us) {
+                const auto minimum = std::numeric_limits<std::int64_t>::min();
+                const auto start
+                    = *item.deadline_us < minimum + state.estimated_us
+                    ? minimum
+                    : *item.deadline_us - state.estimated_us;
+                next.latest_start = std::min(next.latest_start, start);
+            }
+        }
+        candidates.push_back(std::move(next));
+    }
+    // Source work and independent rasters compete in one ordering. Preparation
+    // has normal importance until the caller supplies more specific intent;
+    // it is not admitted ahead of every urgent, already-renderable image.
+    for (const auto& [id, source] : sources_) {
+        if (!source.finished && !source.running)
+            candidates.push_back({ { id, {}, {} },
+                                   false,
+                                   0,
+                                   std::numeric_limits<std::int64_t>::max(),
+                                   1,
+                                   source.queued_us,
+                                   true });
+    }
+    std::ranges::sort(candidates, [](const auto& left, const auto& right) {
+        return std::tuple(
+                   left.background, -static_cast<std::int64_t>(left.priority),
+                   left.latest_start, left.queued_us,
+                   std::numeric_limits<std::size_t>::max() - left.fan_out,
+                   left.id
+               )
+            < std::tuple(
+                   right.background, -static_cast<std::int64_t>(right.priority),
+                   right.latest_start, right.queued_us,
+                   std::numeric_limits<std::size_t>::max() - right.fan_out,
+                   right.id
+            );
+    });
+    auto observed = observations();
+    std::vector<render_job> result;
+    for (const auto& next : candidates) {
+        if (observed.running_jobs >= limits_.maximum_jobs) {
+            break;
+        }
+        if (next.prepares_source) {
+            auto& source = sources_.at(next.id.source_id);
+            if (source.working_bytes > limits_.in_flight_bytes
+                || observed.in_flight_bytes
+                    > limits_.in_flight_bytes - source.working_bytes)
+                continue;
+            render_job job { next_job_++,
+                             next.id,
+                             {},
+                             source.queued_us,
+                             source.working_bytes,
+                             job_operation::prepare_source };
+            source.running = job;
+            ++observed.running_jobs;
+            observed.in_flight_bytes += source.working_bytes;
+            result.push_back(std::move(job));
+            continue;
+        }
+        auto& state = resources_.at(next.id);
+        const auto target = next.target;
+        const auto bytes = pixel_bytes(target);
+        // Budgets are admission limits, not claims about RSS or external
+        // holders.
+        if (bytes > limits_.in_flight_bytes
+            || observed.in_flight_bytes > limits_.in_flight_bytes - bytes) {
+            continue;
+        }
+        if (next.background && bytes > state.bytes) {
+            // Reserve eventual backend residency across concurrent jobs. A
+            // speculative upgrade cannot borrow the protection of a smaller
+            // required master, and never evicts other current speculation to
+            // repeatedly render and evict the same over-budget working set.
+            auto projected = observed.resident_bytes;
+            for (const auto& [id, resource] : resources_) {
+                static_cast<void>(id);
+                if (!resource.running
+                    || resource.running->reserved_bytes <= resource.bytes)
+                    continue;
+                const auto growth
+                    = resource.running->reserved_bytes - resource.bytes;
+                projected += std::min(
+                    growth,
+                    std::numeric_limits<std::uint64_t>::max() - projected
+                );
+            }
+            const auto growth = bytes - state.bytes;
+            if (growth > limits_.resident_bytes)
+                continue;
+            const auto fits
+                = [&] { return projected <= limits_.resident_bytes - growth; };
+            // Unused cache is reusable, not pinned. Reclaim it only when a new
+            // request needs that room; retain current speculative pixels until
+            // pressure or required work actually displaces them.
+            while (!fits()) {
+                auto victim = resources_.end();
+                for (auto entry = resources_.begin(); entry != resources_.end();
+                     ++entry) {
+                    if (!entry->second.ready || entry->second.running
+                        || !demand_for(entry->first).empty())
+                        continue;
+                    if (victim == resources_.end()
+                        || entry->second.touched_us < victim->second.touched_us)
+                        victim = entry;
+                }
+                if (victim == resources_.end())
+                    break;
+                projected -= victim->second.bytes;
+                observed.resident_bytes -= victim->second.bytes;
+                victim->second.bytes = 0;
+                victim->second.ready.reset();
+                evictions_.push_back(victim->first);
+            }
+            if (!fits())
+                continue;
+        }
+        render_job job { next_job_++, next.id, target, next.queued_us, bytes };
+        state.running = job;
+        state.cancel_requested = false;
+        observed.in_flight_bytes += bytes;
+        ++observed.running_jobs;
+        result.push_back(std::move(job));
+    }
+    return result;
+}
+
+std::vector<render_job_id> scheduler::canceled_jobs() const {
+    std::vector<render_job_id> result;
+    for (const auto& [id, state] : resources_) {
+        static_cast<void>(id);
+        if (state.running && state.cancel_requested) {
+            result.push_back(state.running->id);
+        }
+    }
+    return result;
+}
+
+bool scheduler::complete(
+    render_job_id job, bool success, std::uint64_t actual_bytes,
+    std::int64_t now_us, std::int64_t render_us
+) {
+    for (auto& [id, source] : sources_) {
+        static_cast<void>(id);
+        if (source.running && source.running->id == job) {
+            source.running.reset();
+            source.finished = true;
+            source.failed = !success;
+            if (success) {
+                ++completed_sources_;
+            } else {
+                ++failed_;
+            }
+            return success;
+        }
+    }
+    for (auto& [id, state] : resources_) {
+        static_cast<void>(id);
+        if (!state.running || state.running->id != job) {
+            continue;
+        }
+        const bool accepted = success && !state.cancel_requested;
+        if (accepted) {
+            state.ready = state.running->size;
+            state.bytes = actual_bytes;
+            state.touched_us = now_us;
+            state.estimated_us = std::max<std::int64_t>(1, render_us);
+            ++completed_;
+        } else if (!state.cancel_requested) {
+            state.failed = true;
+            ++failed_;
+        }
+        state.running.reset();
+        state.cancel_requested = false;
+        state.queued_us = 0;
+        reconcile(now_us);
+        return accepted;
+    }
+    return false;
+}
+
+std::optional<pixel_size> scheduler::ready_size(const resource_id& id) const {
+    const auto entry = resources_.find(id);
+    return entry == resources_.end() ? std::nullopt : entry->second.ready;
+}
+
+void scheduler::trim() {
+    auto bytes = observations().resident_bytes;
+    while (bytes > limits_.resident_bytes) {
+        auto victim = resources_.end();
+        bool victim_speculative = false;
+        for (auto entry = resources_.begin(); entry != resources_.end();
+             ++entry) {
+            const auto demand = demand_for(entry->first);
+            if (!entry->second.ready
+                || std::ranges::any_of(demand, [](const auto& item) {
+                       return item.required;
+                   })) {
+                continue;
+            }
+            const bool speculative = !demand.empty();
+            if (victim == resources_.end()
+                || std::tuple(speculative, entry->second.touched_us)
+                    < std::tuple(
+                        victim_speculative, victim->second.touched_us
+                    )) {
+                victim = entry;
+                victim_speculative = speculative;
+            }
+        }
+        if (victim == resources_.end()) {
+            break; // Active displays are protected; residency is a soft budget.
+        }
+        bytes -= victim->second.bytes;
+        victim->second.bytes = 0;
+        victim->second.ready.reset();
+        evictions_.push_back(victim->first);
+    }
+}
+
+std::vector<resource_id> scheduler::take_evictions() {
+    return std::exchange(evictions_, {});
+}
+
+scheduler_observations scheduler::observations() const {
+    scheduler_observations result;
+    result.consumers = consumers_.size();
+    result.completed_jobs = completed_;
+    result.failed_jobs = failed_;
+    result.completed_source_jobs = completed_sources_;
+    for (const auto& [id, source] : sources_) {
+        static_cast<void>(id);
+        if (source.running) {
+            ++result.running_jobs;
+            result.in_flight_bytes += source.running->reserved_bytes;
+        }
+    }
+    for (const auto& [id, state] : resources_) {
+        static_cast<void>(id);
+        if (state.ready) {
+            ++result.resident_images;
+            result.resident_bytes += state.bytes;
+        }
+        if (state.running) {
+            ++result.running_jobs;
+            result.in_flight_bytes += state.running->reserved_bytes;
+        }
+    }
+    return result;
+}
+
+void scheduler::set_limits(scheduler_limits limits, std::int64_t now_us) {
+    if (limits.maximum_jobs == 0) {
+        throw std::invalid_argument("maximum_jobs must be positive");
+    }
+    limits_ = limits;
+    reconcile(now_us);
+}
+}
