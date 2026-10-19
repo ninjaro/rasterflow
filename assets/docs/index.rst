@@ -8,23 +8,63 @@ inspection, raster workers, shared QImage storage and owner-thread delivery.
 Ownership and identity
 ----------------------
 
-The application owns one image service. Clients load source bytes, register an
-explicit immutable snapshot identity, select SVG elements and replace their
-complete desired sets through lifetime-owned consumers. Reusing a snapshot
-identity for different bytes is an error. Equal bytes share content identity;
+The application owns one image service. Clients load immutable source bytes,
+select SVG elements and replace their complete desired sets through
+lifetime-owned consumers. Registration derives content identity once from the
+bytes; clients need not prehash them or construct path/version labels. An optional
+explicit label names a snapshot. Reusing a label for different bytes while the
+snapshot is alive is an error. Labels are
+scoped to live snapshots, including snapshots held by consumers or jobs; after
+complete retirement a label may describe new bytes. Content-only registration
+retains no aliases. Equal bytes share content identity;
 consumer identity, display generation and size are not resource identity.
 An optional source-coordinate viewport is part of effective render identity.
 The client chooses framing and fallback elements; Rasterflow has no game rules,
 asset paths, theme discovery or card-specific mappings. Snapshots contain SVG
 XML; loading files and decoding compressed containers belong to the client.
 
+source_content is an immutable, thread-neutral value. Construct it on a worker
+to isolate caller-owned buffers and compute the content hash there. Moving a
+uniquely owned QByteArray avoids another full-size copy; borrowed or shared
+buffers are detached. Registering prepared content on the service's owner
+thread shares its owned bytes without hashing or copying the entire document.
+Moving storage transfers ownership: callers must stop writing through any
+previously obtained pointer into that storage.
+The same value may be registered in separate services; their SVG metadata and
+consumer acceptance remain independent. No externally supplied hash is trusted.
+Raw-byte registration is a synchronous convenience that constructs this value
+on the calling thread. Content retained by a client before registration is
+outside the service's live-source byte count.
+
 All service and consumer operations belong to the service's owner thread.
-Source registration snapshots bytes and queues metadata inspection. Until
-source_ready is delivered, bounds and element enumeration are unavailable;
-source_failed and the handle error distinguish invalid input from pending work.
-Consumers may submit demand before inspection completes. Source preparation
-and rasterization share the core admission limits and worker pool. Workers
-keep thread-local parsed SVGs, produce QImages and never construct QPixmaps. A worker retains at most one parsed source.
+Source registration snapshots bytes and queues document parsing and XML
+validation, without collecting element IDs or inspecting unrelated geometry.
+source_ready means the document and its root bounds are ready, not that every
+element has been inspected. source_failed and the handle error distinguish
+invalid input from pending work. Consumers may submit demand before preparation
+completes. Source preparation, metadata inspection and rasterization share the
+core admission limits and worker pool. Workers keep thread-local parsed SVGs,
+produce QImages and never construct QPixmaps. A worker retains at most one
+parsed source.
+
+An image demand implicitly requests its element's geometry before pixel
+admission. Explicit metadata requests in the same atomic desired-set replacement
+support geometry-only clients, aliases and framing. Equivalent queries share a
+job independently of consumer, requested size or viewport. is_inspected separates
+unknown geometry from an inspected missing/non-renderable element; bounds and
+contains only read prepared facts and never initiate work. An element can be
+requested without a complete ID inventory. Parsing the monolithic SVG, including
+references and definitions, remains necessary.
+
+Complete catalogue discovery requires an explicit enumerate_elements request.
+is_catalog_ready and list_element_ids describe the sorted renderable catalogue
+while such demand is current. Discovery does not construct a semantic subtree
+API, change framing or imply image demand. Source validity is independent of
+catalogue availability. Required images can become useful while optional catalogue
+work is pending. Metadata is retained for current image/inspection demands and
+cached masters; withdrawal reclaims unused geometry and negative lookups. Retiring
+a catalogue retains known absences still needed by current queries. Previously
+read rectangles are values, and root geometry survives while the source is held.
 
 Demand and publication
 ----------------------
@@ -45,7 +85,13 @@ display holders may retain old pixels
 through asynchronous cutover.
 
 The deterministic core admits bounded jobs, prioritizing required demand,
-priority, cost-adjusted deadlines, queue age and fan-out. Source preparation
+priority, cost-adjusted deadlines, expected-use hints, queue age and fan-out.
+Expected use is optional and distinct from a deadline: within the same required
+status and priority, declared deadlines precede anticipated-use ordering. The
+earlier current consumer hint, adjusted for observed render cost, orders otherwise
+equal work. A hint neither delays idle dispatch until that time nor promises
+completion; late work remains useful. Both times use the same monotonic clock.
+Clients may omit prediction entirely. Source preparation
 competes in the same ordering at normal importance; it does not unconditionally
 precede independent urgent rasters. Element jobs wait for known source
 preparation, and failed preparation cannot admit dependent raster work. Deadlines use the service-local monotonic
@@ -53,7 +99,9 @@ microsecond clock exposed by now_us(). Oversized speculative requests cannot
 block a required size that fits the in-flight budget. Withdrawal cancels only work
 without remaining demand. Canceled completion cannot publish, even if demand
 returns before the executor acknowledges cancellation. Failed work does not
-spin; an explicit new desired set permits recovery. Results are delivered
+spin; an explicit new desired set permits recovery. Internal dependency refreshes
+can use retry_failed=false to retain terminal failures instead of retrying
+unrelated operations. Results are delivered
 asynchronously, including cache hits. Notification handlers may retire a
 consumer or the service.
 
@@ -66,11 +114,32 @@ A speculative request, including one waiting for resource admission, does not
 make otherwise ready required content pending. A client can use required-only
 readiness for a coherent visible-subset transition while prefetch continues.
 
+Each current request also exposes a structured status: source preparation,
+metadata inspection, pending raster work, ready pixels, a missing element, a failed
+operation or resource pressure. A replaced request reports withdrawn. Resource pressure identifies
+in-flight or speculative resident capacity and is not an SVG failure. It reflects
+the latest admission decision, rather than diagnosing ordinary worker queueing;
+changed intent or limits clear that decision until reevaluation. Useful pixels
+remain ready while a speculative size upgrade waits. Status changes use the
+existing asynchronous image notification, including changes caused by another
+consumer's shared demand. Reasons describe the current operation, and callers
+must inspect the state and constraint rather than parse diagnostic strings.
+
+Source aliases and preparation records retire when their immutable snapshots
+are no longer held. Resource records retire when they have no current demand,
+running job or cached master; cancellation retains its record until the executor
+acknowledges completion. Current failures remain terminal until explicit new
+intent, but their bookkeeping is removed after the last demand retires. Error
+notifications belong to a desired-set revision: replacement, including replacement
+from a notification handler, prevents older queued errors from being delivered.
+Useful cached masters can survive source retirement and be reused after source
+reinspection. Record cleanup does not invalidate externally held QImages.
+
 Memory and observation
 ----------------------
 
-In-flight admission reserves input bytes for source preparation and four-byte
-pixels for raster jobs before dispatch. These are estimates of working demand,
+In-flight admission reserves input bytes for source/metadata preparation and
+four-byte pixels for raster jobs before dispatch. These are estimates of working demand,
 not bounds on Qt's parser allocations. The residency
 budget is soft for required pixels. Speculative demand does not pin a raster:
 pressure evicts unused images first, then least-recent speculative images.
@@ -84,9 +153,15 @@ pressure, preserving useful pixels until replacement. An impossible prefetch
 does not flush reusable cache. QImage handles held by clients may outlive eviction.
 Cache accounting is not a process RSS or immediately reclaimable memory bound.
 Observations separate logical raster residency, in-flight reservations, live
-source bytes, metadata parsing, worker parsing, rendering and queue wait.
+source bytes, document parsing, element inspection, explicit catalogue discovery,
+worker parsing, rendering and queue wait. Inspection and raster completions are
+counted separately; element inspection counts and live metadata records expose
+work and retention without a production event log.
 Qt renderer allocations, GUI pixmaps and allocator overhead are not counted as
 raster bytes. Clients own their short-lived GUI presentation objects.
+Live source, alias, resource and failure record counts expose lifecycle retention
+separately from pixels. Protective capacity limits are ceilings, not targets to
+fill or measurements of total process memory.
 
 Packaging
 ---------

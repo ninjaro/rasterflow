@@ -5,6 +5,7 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <QPainter>
+#include <QSet>
 #include <QSvgRenderer>
 #include <QThread>
 #include <QThreadPool>
@@ -23,9 +24,41 @@
 #include <utility>
 
 namespace rasterflow::qt {
+struct source_content_data {
+    QByteArray bytes;
+    std::string content_id;
+};
+
+source_content::source_content(QByteArray bytes) {
+    if (bytes.isEmpty())
+        throw std::invalid_argument("source requires nonempty immutable bytes");
+    // detach also copies fromRawData buffers. A uniquely owned moved buffer
+    // needs no further full-size copy and has no mutable external alias.
+    bytes.detach();
+    auto data = std::make_shared<source_content_data>();
+    data->bytes = std::move(bytes);
+    data->content_id
+        = QCryptographicHash::hash(data->bytes, QCryptographicHash::Sha256)
+              .toHex()
+              .toStdString();
+    data_ = std::move(data);
+}
+
+bool source_content::is_valid() const { return static_cast<bool>(data_); }
+
+std::string source_content::content_id() const {
+    return data_ ? data_->content_id : std::string {};
+}
+
+std::uint64_t source_content::byte_size() const {
+    return data_ ? static_cast<std::uint64_t>(data_->bytes.size()) : 0;
+}
+
 struct source_metadata {
     QRectF document_bounds;
     QHash<QString, QRectF> elements;
+    QStringList catalog;
+    bool catalog_ready {};
     QString error;
 };
 
@@ -55,6 +88,19 @@ struct source_snapshot {
 };
 
 namespace {
+    bool inspected(const metadata_request& request) {
+        return request.operation == job_operation::enumerate_elements
+            ? request.source.is_catalog_ready()
+            : request.source.is_inspected(request.element_id);
+    }
+
+    bool pending(const image_status& status) {
+        return status.state == image_state::preparing_source
+            || status.state == image_state::inspecting_metadata
+            || status.state == image_state::pending
+            || status.state == image_state::resource_constrained;
+    }
+
     void require_owner(const QObject* owner) {
         if (QThread::currentThread() != owner->thread()) {
             throw std::logic_error(
@@ -69,6 +115,9 @@ namespace {
         QString error;
         std::int64_t parse_us {};
         std::int64_t render_us {};
+        std::uint64_t element_inspections {};
+        std::uint64_t catalog_id_visits {};
+        std::int64_t inspection_us {};
     };
 
     rendered_image render(
@@ -110,12 +159,35 @@ namespace {
             context.content_id = source->content_id;
         }
         result.parse_us = timer.nsecsElapsed() / 1000;
-        if (job.operation == job_operation::prepare_source) {
+        if (job.operation != job_operation::rasterize) {
             auto metadata = std::make_shared<source_metadata>();
+            timer.restart();
             if (!context.renderer || !context.renderer->isValid()) {
-                metadata->error = QStringLiteral("invalid SVG snapshot");
-            } else {
+                result.error = QStringLiteral("invalid SVG snapshot");
+            } else if (job.operation == job_operation::prepare_source) {
                 metadata->document_bounds = context.renderer->viewBoxF();
+                // Retain whole-document XML validation, without extracting IDs
+                // or asking the renderer for unrelated element geometry.
+                QXmlStreamReader xml(source->bytes);
+                while (!xml.atEnd()) {
+                    if (canceled->load())
+                        return result;
+                    xml.readNext();
+                }
+                if (xml.hasError() || metadata->document_bounds.isEmpty())
+                    result.error = QStringLiteral(
+                        "SVG snapshot has no valid intrinsic geometry"
+                    );
+            } else if (job.operation == job_operation::inspect_element) {
+                const auto id = QString::fromStdString(job.resource.element_id);
+                ++result.element_inspections;
+                metadata->elements.insert(
+                    id,
+                    context.renderer->elementExists(id)
+                        ? context.renderer->boundsOnElement(id)
+                        : QRectF {}
+                );
+            } else {
                 QXmlStreamReader xml(source->bytes);
                 while (!xml.atEnd()) {
                     if (canceled->load())
@@ -126,21 +198,30 @@ namespace {
                     const auto id = xml.attributes()
                                         .value(QStringLiteral("id"))
                                         .toString();
-                    if (!id.isEmpty() && context.renderer->elementExists(id)) {
-                        const auto bounds
-                            = context.renderer->boundsOnElement(id);
-                        if (!bounds.isEmpty())
-                            metadata->elements.insert(id, bounds);
-                    }
+                    if (id.isEmpty())
+                        continue;
+                    ++result.catalog_id_visits;
+                    if (metadata->elements.contains(id))
+                        continue;
+                    ++result.element_inspections;
+                    const auto bounds = context.renderer->elementExists(id)
+                        ? context.renderer->boundsOnElement(id)
+                        : QRectF {};
+                    metadata->elements.insert(id, bounds);
+                    if (!bounds.isEmpty())
+                        metadata->catalog.push_back(id);
                 }
-                if (xml.hasError() || metadata->document_bounds.isEmpty()) {
-                    metadata->error = QStringLiteral(
-                        "SVG snapshot has no valid intrinsic geometry"
-                    );
-                }
+                if (xml.hasError())
+                    result.error
+                        = QStringLiteral("invalid SVG element catalog");
+                metadata->catalog.sort();
+                metadata->catalog_ready = result.error.isEmpty();
             }
-            result.parse_us = timer.nsecsElapsed() / 1000;
-            result.error = metadata->error;
+            result.inspection_us = timer.nsecsElapsed() / 1000;
+            if (job.operation == job_operation::prepare_source) {
+                metadata->error = result.error;
+                result.parse_us += result.inspection_us;
+            }
             result.metadata = std::move(metadata);
             return result;
         }
@@ -215,6 +296,18 @@ bool source_handle::is_ready() const {
     return metadata && metadata->error.isEmpty();
 }
 
+bool source_handle::is_inspected(const QString& element_id) const {
+    const auto metadata = snapshot_ ? snapshot_->metadata.load() : nullptr;
+    return metadata && metadata->error.isEmpty()
+        && (element_id.isEmpty() || metadata->catalog_ready
+            || metadata->elements.contains(element_id));
+}
+
+bool source_handle::is_catalog_ready() const {
+    const auto metadata = snapshot_ ? snapshot_->metadata.load() : nullptr;
+    return metadata && metadata->error.isEmpty() && metadata->catalog_ready;
+}
+
 QString source_handle::error() const {
     const auto metadata = snapshot_ ? snapshot_->metadata.load() : nullptr;
     return metadata ? metadata->error : QString {};
@@ -226,9 +319,8 @@ std::string source_handle::content_id() const {
 
 QStringList source_handle::list_element_ids() const {
     const auto metadata = snapshot_ ? snapshot_->metadata.load() : nullptr;
-    auto result = metadata ? metadata->elements.keys() : QStringList {};
-    result.sort();
-    return result;
+    return metadata && metadata->catalog_ready ? metadata->catalog
+                                               : QStringList {};
 }
 
 QRectF source_handle::bounds(const QString& element_id) const {
@@ -242,7 +334,8 @@ QRectF source_handle::bounds(const QString& element_id) const {
 bool source_handle::contains(const QString& element_id) const {
     const auto metadata = snapshot_ ? snapshot_->metadata.load() : nullptr;
     return metadata && metadata->error.isEmpty()
-        && (element_id.isEmpty() || metadata->elements.contains(element_id));
+        && (element_id.isEmpty()
+            || !metadata->elements.value(element_id).isEmpty());
 }
 
 resource_id image_request::resource() const {
@@ -257,12 +350,24 @@ resource_id image_request::resource() const {
              options.join(',').toStdString() };
 }
 
+resource_id metadata_request::resource() const {
+    return { source.content_id(), element_id.toStdString(), {} };
+}
+
 class image_service::implementation {
 public:
+    using inspection_key = std::pair<job_operation, resource_id>;
+
     struct running_job {
         render_job job;
         std::shared_ptr<std::atomic_bool> canceled;
         QFutureWatcher<rendered_image>* watcher {};
+    };
+
+    struct pending_failure {
+        std::uint64_t revision {};
+        QString element;
+        QString reason;
     };
 
     explicit implementation(scheduler_limits limits)
@@ -282,6 +387,129 @@ public:
         return clock.nsecsElapsed() / 1000;
     }
 
+    void reclaim_sources() {
+        for (auto source = sources.begin(); source != sources.end();) {
+            if (source->second.expired()) {
+                policy.forget_source(source->first);
+                source = sources.erase(source);
+            } else {
+                ++source;
+            }
+        }
+        for (auto alias = identities.begin(); alias != identities.end();) {
+            if (!sources.contains(alias.value()))
+                alias = identities.erase(alias);
+            else
+                ++alias;
+        }
+    }
+
+    void reclaim_failures() {
+        std::erase_if(failed_resources, [this](const auto& entry) {
+            return std::ranges::none_of(
+                desired,
+                [&entry](const auto& consumer) {
+                    return std::ranges::any_of(
+                        consumer.second,
+                        [&entry](const auto& request) {
+                            return request.resource() == entry.first;
+                        }
+                    );
+                }
+            );
+        });
+        std::erase_if(failed_inspections, [this](const auto& entry) {
+            const auto& [operation, id] = entry.first;
+            return std::ranges::none_of(
+                       inspections,
+                       [&](const auto& consumer) {
+                           return std::ranges::any_of(
+                               consumer.second,
+                               [&](const auto& request) {
+                                   return request.operation == operation
+                                       && request.resource() == id;
+                               }
+                           );
+                       }
+                   )
+                && std::ranges::none_of(desired, [&](const auto& consumer) {
+                       return operation == job_operation::inspect_element
+                           && std::ranges::any_of(
+                                  consumer.second,
+                                  [&](const auto& request) {
+                                      return request.source.content_id()
+                                          == id.source_id
+                                          && request.element_id.toStdString()
+                                          == id.element_id;
+                                  }
+                           );
+                   });
+        });
+    }
+
+    void reclaim_metadata() {
+        std::map<std::string, QSet<QString>> wanted;
+        std::set<std::string> catalogs;
+        for (const auto& [handle, requests] : desired) {
+            static_cast<void>(handle);
+            for (const auto& request : requests)
+                wanted[request.source.content_id()].insert(request.element_id);
+        }
+        for (const auto& [handle, requests] : inspections) {
+            static_cast<void>(handle);
+            for (const auto& request : requests)
+                if (request.operation == job_operation::enumerate_elements)
+                    catalogs.insert(request.source.content_id());
+                else
+                    wanted[request.source.content_id()].insert(
+                        request.element_id
+                    );
+        }
+        for (const auto& [id, image] : images) {
+            static_cast<void>(image);
+            wanted[id.source_id].insert(QString::fromStdString(id.element_id));
+        }
+        for (const auto& [id, weak] : sources) {
+            const auto source = weak.lock();
+            const auto metadata = source ? source->metadata.load() : nullptr;
+            if (!metadata || catalogs.contains(id))
+                continue;
+            const auto keep = wanted.find(id);
+            const auto retained = [&](const QString& key) {
+                return keep != wanted.end() && keep->second.contains(key);
+            };
+            bool reduce = metadata->catalog_ready;
+            for (auto entry = metadata->elements.cbegin();
+                 !reduce && entry != metadata->elements.cend(); ++entry)
+                reduce = !retained(entry.key());
+            if (!reduce)
+                continue;
+            auto reduced = std::make_shared<source_metadata>(*metadata);
+            if (metadata->catalog_ready && keep != wanted.end())
+                for (const auto& key : keep->second)
+                    if (!key.isEmpty() && !reduced->elements.contains(key))
+                        reduced->elements.insert(key, {});
+            reduced->catalog_ready = false;
+            reduced->catalog.clear();
+            for (auto entry = reduced->elements.begin();
+                 entry != reduced->elements.end();)
+                if (!retained(entry.key()))
+                    entry = reduced->elements.erase(entry);
+                else
+                    ++entry;
+            source->metadata.store(std::move(reduced));
+        }
+    }
+
+    void report_failure(
+        consumer_handle handle, const resource_id& id, const QString& element,
+        const QString& reason
+    ) {
+        if (reported_failures[handle].insert(id).second)
+            failures[handle].push_back({ revisions.at(handle), element, reason }
+            );
+    }
+
     scheduler policy;
     QElapsedTimer clock;
     QThreadPool pool;
@@ -290,14 +518,19 @@ public:
     QHash<QString, std::string> identities;
     std::map<consumer_handle, QPointer<image_consumer>> consumers;
     std::map<consumer_handle, std::vector<image_request>> desired;
+    std::map<consumer_handle, std::vector<metadata_request>> inspections;
+    std::map<consumer_handle, std::uint64_t> revisions;
+    std::map<consumer_handle, std::map<inspection_key, admission_constraint>>
+        reported_constraints;
+    std::map<consumer_handle, std::set<resource_id>> reported_failures;
     std::map<resource_id, QImage> images;
     std::map<render_job_id, running_job> running;
     service_observations metrics;
     std::set<consumer_handle> notifications;
-    std::map<consumer_handle, std::vector<std::pair<QString, QString>>>
-        failures;
+    std::map<consumer_handle, std::vector<pending_failure>> failures;
     std::map<std::string, QString> source_notifications;
     std::map<resource_id, QString> failed_resources;
+    std::map<inspection_key, QString> failed_inspections;
 };
 
 image_service::image_service(QObject* parent, scheduler_limits limits)
@@ -321,18 +554,22 @@ source_handle image_service::register_source(
     const QByteArray& bytes, const QString& identity
 ) {
     require_owner(this);
-    if (identity.isEmpty() || bytes.isEmpty()) {
-        throw std::invalid_argument(
-            "source requires immutable bytes and explicit identity"
+    return register_source(source_content(bytes), identity);
+}
+
+source_handle image_service::register_source(
+    const source_content& prepared, const QString& identity
+) {
+    require_owner(this);
+    if (!prepared.is_valid())
+        throw std::invalid_argument("source requires prepared immutable content"
         );
-    }
-    const auto content
-        = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256)
-              .toHex()
-              .toStdString();
+    const auto& content = prepared.data_->content_id;
     auto& data = *implementation_;
+    data.reclaim_sources();
     const auto previous = data.identities.constFind(identity);
-    if (previous != data.identities.cend() && *previous != content) {
+    if (!identity.isEmpty() && previous != data.identities.cend()
+        && *previous != content) {
         throw std::invalid_argument(
             "source identity reused for different content"
         );
@@ -340,15 +577,17 @@ source_handle image_service::register_source(
     if (const auto found = data.sources.find(content);
         found != data.sources.end()) {
         if (const auto snapshot = found->second.lock()) {
-            data.identities.insert(identity, content);
+            if (!identity.isEmpty())
+                data.identities.insert(identity, content);
             return source_handle(snapshot);
         }
     }
     auto snapshot = std::make_shared<source_snapshot>();
-    snapshot->bytes = QByteArray(bytes.constData(), bytes.size());
+    snapshot->bytes = prepared.data_->bytes;
     snapshot->content_id = content;
     data.sources[content] = snapshot;
-    data.identities.insert(identity, content);
+    if (!identity.isEmpty())
+        data.identities.insert(identity, content);
     data.policy.prepare_source(
         content, static_cast<std::uint64_t>(snapshot->bytes.size()),
         data.now_us()
@@ -368,29 +607,34 @@ image_consumer* image_service::create_consumer(QObject* owner) {
     auto* consumer = new image_consumer(this, handle, owner);
     implementation_->consumers.emplace(handle, consumer);
     implementation_->desired.emplace(handle, std::vector<image_request> {});
+    implementation_->inspections.emplace(
+        handle, std::vector<metadata_request> {}
+    );
+    implementation_->revisions.emplace(handle, 0);
     return consumer;
 }
 
 void image_service::replace_desired(
-    consumer_handle handle, std::vector<image_request> desired
+    consumer_handle handle, std::vector<image_request> desired,
+    std::vector<metadata_request> inspections, bool retry_failed
 ) {
     require_owner(this);
-    // Validate known geometry before replacing the complete set. Pending source
-    // geometry is validated on its asynchronous preparation completion.
-    for (const auto& request : desired) {
-        const auto found
-            = implementation_->sources.find(request.source.content_id());
-        if (!request.source.is_valid()
-            || found == implementation_->sources.end()
-            || found->second.lock() != request.source.snapshot_) {
+    const auto validate_source = [this](const source_handle& source) {
+        const auto found = implementation_->sources.find(source.content_id());
+        if (!source.is_valid() || found == implementation_->sources.end()
+            || found->second.lock() != source.snapshot_)
             throw std::invalid_argument(
                 "source belongs to another image service"
             );
-        }
+    };
+    // Validate known geometry before replacing the complete set. Pending source
+    // geometry is validated on its asynchronous preparation completion.
+    for (const auto& request : desired) {
+        validate_source(request.source);
         static_cast<void>(normalized_size(
             request.physical_size.width(), request.physical_size.height(), 1
         ));
-        if (request.source.is_ready()
+        if (request.source.is_inspected(request.element_id)
             && !request.source.contains(request.element_id)) {
             throw std::invalid_argument("unknown SVG element");
         }
@@ -402,7 +646,7 @@ void image_service::replace_desired(
                 || !std::isfinite(request.viewport.height()))) {
             throw std::invalid_argument("invalid source viewport");
         }
-        if (request.source.is_ready()) {
+        if (request.source.is_inspected(request.element_id)) {
             const auto bounds = request.viewport.isNull()
                 ? request.source.bounds(request.element_id)
                 : request.viewport;
@@ -412,34 +656,84 @@ void image_service::replace_desired(
             ));
         }
     }
-    for (const auto& request : desired)
-        implementation_->failed_resources.erase(request.resource());
+    for (const auto& request : inspections) {
+        validate_source(request.source);
+        if ((request.operation != job_operation::inspect_element
+             && request.operation != job_operation::enumerate_elements)
+            || (request.operation == job_operation::enumerate_elements
+                && !request.element_id.isEmpty()))
+            throw std::invalid_argument("invalid metadata inspection");
+    }
+    if (retry_failed) {
+        for (const auto& request : desired)
+            implementation_->failed_resources.erase(request.resource());
+        for (const auto& request : desired)
+            implementation_->failed_inspections.erase(
+                { job_operation::inspect_element,
+                  { request.source.content_id(),
+                    request.element_id.toStdString(),
+                    {} } }
+            );
+        for (const auto& request : inspections)
+            implementation_->failed_inspections.erase({ request.operation,
+                                                        request.resource() });
+        implementation_->reported_failures.erase(handle);
+    }
+    ++implementation_->revisions.at(handle);
+    implementation_->failures.erase(handle);
     implementation_->desired.at(handle) = std::move(desired);
-    update_consumer(handle);
+    implementation_->inspections.at(handle) = std::move(inspections);
+    update_consumer(handle, retry_failed);
+    implementation_->reclaim_failures();
     schedule_pump();
 }
 
-void image_service::update_consumer(consumer_handle handle) {
+void image_service::update_consumer(consumer_handle handle, bool retry_failed) {
     auto& state = *implementation_;
     std::vector<image_demand> normalized;
+    std::vector<inspection_demand> inspections;
+    const auto inspect = [&inspections](const metadata_request& request) {
+        if (request.source.error().isEmpty() && !inspected(request))
+            inspections.push_back({ request.resource(), request.operation,
+                                    request.required, request.priority,
+                                    request.deadline_us,
+                                    request.expected_use_us });
+    };
+    for (const auto& request : state.inspections.at(handle))
+        inspect(request);
+    const auto fail =
+        [&state, handle](const image_request& request, const QString& reason) {
+            state.failed_resources[request.resource()] = reason;
+            state.report_failure(
+                handle, request.resource(), request.element_id, reason
+            );
+        };
     for (const auto& request : state.desired.at(handle)) {
         if (!request.source.error().isEmpty()) {
-            state.failures[handle].emplace_back(
-                request.element_id, request.source.error()
-            );
+            fail(request, request.source.error());
             continue;
         }
-        if (!request.source.is_ready())
+        if (!request.source.is_inspected(request.element_id)) {
+            const metadata_request geometry { request.source,
+                                              request.element_id,
+                                              job_operation::inspect_element,
+                                              request.required,
+                                              request.priority,
+                                              request.deadline_us,
+                                              request.expected_use_us };
+            inspect(geometry);
+            if (const auto failed
+                = state.failed_inspections.find({ geometry.operation,
+                                                  geometry.resource() });
+                failed != state.failed_inspections.end())
+                fail(request, failed->second);
             continue;
+        }
         const auto bounds = request.viewport.isNull()
             ? request.source.bounds(request.element_id)
             : request.viewport;
         if (!request.source.contains(request.element_id) || bounds.isEmpty()) {
-            state.failed_resources[request.resource()]
-                = QStringLiteral("unknown SVG element");
-            state.failures[handle].emplace_back(
-                request.element_id, QStringLiteral("unknown SVG element")
-            );
+            fail(request, QStringLiteral("unknown SVG element"));
             continue;
         }
         try {
@@ -448,9 +742,7 @@ void image_service::update_consumer(consumer_handle handle) {
                 bounds.height() / bounds.width()
             ));
         } catch (const std::exception& error) {
-            const auto reason = QString::fromUtf8(error.what());
-            state.failed_resources[request.resource()] = reason;
-            state.failures[handle].emplace_back(request.element_id, reason);
+            fail(request, QString::fromUtf8(error.what()));
             continue;
         }
         normalized.push_back({ request.resource(),
@@ -459,9 +751,15 @@ void image_service::update_consumer(consumer_handle handle) {
                                bounds.height() / bounds.width(),
                                request.required,
                                request.priority,
-                               request.deadline_us });
+                               request.deadline_us,
+                               request.expected_use_us });
     }
-    state.policy.replace_desired(handle, std::move(normalized), state.now_us());
+    state.policy.replace_desired(
+        handle, std::move(normalized), state.now_us(), retry_failed
+    );
+    state.policy.replace_inspections(
+        handle, std::move(inspections), state.now_us(), retry_failed
+    );
     state.notifications.insert(handle);
 }
 
@@ -469,8 +767,13 @@ void image_service::retire_consumer(consumer_handle handle) {
     require_owner(this);
     implementation_->consumers.erase(handle);
     implementation_->desired.erase(handle);
+    implementation_->inspections.erase(handle);
+    implementation_->revisions.erase(handle);
+    implementation_->reported_constraints.erase(handle);
+    implementation_->reported_failures.erase(handle);
     implementation_->notifications.erase(handle);
     implementation_->failures.erase(handle);
+    implementation_->reclaim_failures();
     implementation_->policy.retire_consumer(handle, implementation_->now_us());
     schedule_pump();
 }
@@ -489,6 +792,111 @@ QImage image_service::image_for(const image_request& request) const {
     return found->second;
 }
 
+const image_request* image_service::current_request(
+    consumer_handle handle, const image_request& request
+) const {
+    require_owner(this);
+    const auto found = implementation_->desired.find(handle);
+    if (found == implementation_->desired.end())
+        return nullptr;
+    const auto resource = request.resource();
+    const auto accepted = std::ranges::find_if(
+        found->second,
+        [&request, &resource](const auto& item) {
+            return item.resource() == resource
+                && item.physical_size == request.physical_size;
+        }
+    );
+    return accepted == found->second.end() ? nullptr : &*accepted;
+}
+
+image_status image_service::status_for(
+    consumer_handle handle, const image_request& requested
+) const {
+    const auto* accepted = current_request(handle, requested);
+    if (!accepted)
+        return { image_state::withdrawn, admission_constraint::none,
+                 QStringLiteral("request is not current for this consumer") };
+    const auto& request = *accepted;
+    if (!image_for(request).isNull())
+        return { image_state::ready, admission_constraint::none, {} };
+    if (!request.source.error().isEmpty())
+        return { image_state::failed, admission_constraint::none,
+                 request.source.error() };
+    if (!request.source.is_inspected(request.element_id))
+        return metadata_status({ request.source, request.element_id });
+    const auto constraint
+        = implementation_->policy.constraint_for(request.resource());
+    if (!request.source.contains(request.element_id))
+        return { image_state::missing, admission_constraint::none,
+                 QStringLiteral("unknown SVG element") };
+    if (const auto failed
+        = implementation_->failed_resources.find(request.resource());
+        failed != implementation_->failed_resources.end())
+        return { image_state::failed, admission_constraint::none,
+                 failed->second };
+    if (constraint != admission_constraint::none)
+        return {
+            image_state::resource_constrained, constraint,
+            constraint == admission_constraint::in_flight_budget
+                ? QStringLiteral(
+                      "rasterization is waiting for in-flight memory capacity"
+                  )
+                : QStringLiteral("speculative rasterization is waiting for "
+                                 "resident memory capacity")
+        };
+    return { image_state::pending, admission_constraint::none, {} };
+}
+
+image_status image_service::status_for(
+    consumer_handle handle, const metadata_request& requested
+) const {
+    require_owner(this);
+    const auto found = implementation_->inspections.find(handle);
+    if (found != implementation_->inspections.end())
+        for (const auto& accepted : found->second)
+            if (accepted.operation == requested.operation
+                && accepted.resource() == requested.resource())
+                return metadata_status(accepted);
+    return { image_state::withdrawn, admission_constraint::none,
+             QStringLiteral("metadata request is not current for this consumer"
+             ) };
+}
+
+image_status image_service::metadata_status(const metadata_request& request
+) const {
+    if (!request.source.error().isEmpty())
+        return { image_state::failed, admission_constraint::none,
+                 request.source.error() };
+    if (inspected(request)) {
+        if (request.operation == job_operation::inspect_element
+            && !request.source.contains(request.element_id))
+            return { image_state::missing, admission_constraint::none,
+                     QStringLiteral("unknown SVG element") };
+        return { image_state::ready, admission_constraint::none, {} };
+    }
+    if (const auto failed
+        = implementation_->failed_inspections.find({ request.operation,
+                                                     request.resource() });
+        failed != implementation_->failed_inspections.end())
+        return { image_state::failed, admission_constraint::none,
+                 failed->second };
+    const auto constraint = implementation_->policy.constraint_for(
+        request.resource(), request.operation
+    );
+    if (constraint != admission_constraint::none)
+        return { image_state::resource_constrained, constraint,
+                 request.source.is_ready()
+                     ? QStringLiteral("metadata inspection is waiting for "
+                                      "in-flight memory capacity")
+                     : QStringLiteral("source preparation is waiting for "
+                                      "in-flight memory capacity") };
+    return { request.source.is_ready() ? image_state::inspecting_metadata
+                                       : image_state::preparing_source,
+             admission_constraint::none,
+             {} };
+}
+
 bool image_service::is_pending(consumer_handle handle, bool required_only)
     const {
     require_owner(this);
@@ -496,16 +904,21 @@ bool image_service::is_pending(consumer_handle handle, bool required_only)
     if (found == implementation_->desired.end()) {
         return false;
     }
-    return std::ranges::any_of(
+    const bool images_pending = std::ranges::any_of(
         found->second,
-        [this, required_only](const auto& request) {
+        [this, handle, required_only](const auto& request) {
             return (!required_only || request.required)
-                && request.source.error().isEmpty()
-                && !implementation_->failed_resources.contains(request.resource(
-                ))
-                && image_for(request).isNull();
+                && pending(status_for(handle, request));
         }
     );
+    return images_pending
+        || std::ranges::any_of(
+               implementation_->inspections.at(handle),
+               [this, handle, required_only](const auto& request) {
+                   return (!required_only || request.required)
+                       && pending(status_for(handle, request));
+               }
+        );
 }
 
 void image_service::schedule_pump() {
@@ -519,14 +932,8 @@ void image_service::schedule_pump() {
 void image_service::pump() {
     auto& data = *implementation_;
     data.pump_queued = false;
-    for (auto source = data.sources.begin(); source != data.sources.end();) {
-        if (source->second.expired()) {
-            data.policy.forget_source(source->first);
-            source = data.sources.erase(source);
-        } else {
-            ++source;
-        }
-    }
+    data.reclaim_sources();
+    data.reclaim_failures();
     for (const auto id : data.policy.canceled_jobs()) {
         if (const auto job = data.running.find(id); job != data.running.end()) {
             job->second.canceled->store(true);
@@ -570,60 +977,94 @@ void image_service::pump() {
                     result.metadata = std::move(metadata);
                 }
                 auto& state = *implementation_;
-                if (job.operation == job_operation::rasterize) {
+                const auto canceled_jobs = state.policy.canceled_jobs();
+                const bool was_canceled
+                    = state.running.at(job.id).canceled->load()
+                    || std::ranges::find(canceled_jobs, job.id)
+                        != canceled_jobs.end();
+                state.metrics.element_inspections += result.element_inspections;
+                state.metrics.catalog_id_visits += result.catalog_id_visits;
+                if (job.operation != job_operation::prepare_source)
                     state.metrics.worker_parse_us
                         += static_cast<std::uint64_t>(result.parse_us);
-                }
                 state.metrics.worker_render_us
                     += static_cast<std::uint64_t>(result.render_us);
+                if (job.operation == job_operation::inspect_element)
+                    state.metrics.element_inspection_us
+                        += static_cast<std::uint64_t>(result.inspection_us);
+                else if (job.operation == job_operation::enumerate_elements)
+                    state.metrics.catalog_inspection_us
+                        += static_cast<std::uint64_t>(result.inspection_us);
                 const bool accepted = state.policy.complete(
                     job.id,
                     result.metadata ? result.error.isEmpty()
                                     : !result.image.isNull(),
                     static_cast<std::uint64_t>(result.image.sizeInBytes()),
-                    state.now_us(), result.render_us
+                    state.now_us(),
+                    job.operation == job_operation::rasterize
+                        ? result.render_us
+                        : result.inspection_us
                 );
                 state.running.erase(job.id);
                 watcher->disconnect(this);
                 watcher->deleteLater();
-                if (result.metadata) {
+                if (job.operation == job_operation::prepare_source) {
                     source->metadata.store(result.metadata);
                     state.metrics.metadata_parse_us
                         += static_cast<std::uint64_t>(result.parse_us);
                     state.source_notifications[source->content_id]
                         = result.error;
+                } else if (job.operation != job_operation::rasterize && accepted
+                           && result.metadata) {
+                    auto merged = std::make_shared<source_metadata>(
+                        *source->metadata.load()
+                    );
+                    for (auto element = result.metadata->elements.cbegin();
+                         element != result.metadata->elements.cend(); ++element)
+                        merged->elements.insert(element.key(), element.value());
+                    if (result.metadata->catalog_ready) {
+                        merged->catalog_ready = true;
+                        merged->catalog = result.metadata->catalog;
+                    }
+                    source->metadata.store(std::move(merged));
+                } else if (!was_canceled && !result.error.isEmpty()) {
+                    if (job.operation == job_operation::rasterize)
+                        state.failed_resources[job.resource] = result.error;
+                    else
+                        state
+                            .failed_inspections[{ job.operation, job.resource }]
+                            = result.error;
+                }
+                if (job.operation != job_operation::rasterize) {
                     for (const auto& [handle, wanted] : state.desired) {
-                        if (std::ranges::any_of(
-                                wanted,
-                                [&source](const auto& request) {
-                                    return request.source.content_id()
-                                        == source->content_id;
-                                }
+                        const auto matches = [&source](const auto& request) {
+                            return request.source.content_id()
+                                == source->content_id;
+                        };
+                        if (std::ranges::any_of(wanted, matches)
+                            || std::ranges::any_of(
+                                state.inspections.at(handle), matches
                             ))
                             update_consumer(handle);
                     }
-                } else if (!result.error.isEmpty()) {
-                    state.failed_resources[job.resource] = result.error;
-                }
-                if (job.operation == job_operation::rasterize && accepted
-                    && state.policy.ready_size(job.resource)) {
-                    state.images[job.resource] = std::move(result.image);
-                }
-                schedule_pump();
-                for (const auto& [handle, wanted] : state.desired) {
-                    for (const auto& request : wanted) {
-                        if (request.resource() != job.resource) {
-                            continue;
+                } else {
+                    if (accepted && state.policy.ready_size(job.resource))
+                        state.images[job.resource] = std::move(result.image);
+                    for (const auto& [handle, wanted] : state.desired) {
+                        for (const auto& request : wanted) {
+                            if (request.resource() != job.resource)
+                                continue;
+                            state.notifications.insert(handle);
+                            if (!was_canceled && !result.error.isEmpty())
+                                state.report_failure(
+                                    handle, request.resource(),
+                                    request.element_id, result.error
+                                );
+                            break;
                         }
-                        state.notifications.insert(handle);
-                        if (!result.error.isEmpty()) {
-                            state.failures[handle].emplace_back(
-                                request.element_id, result.error
-                            );
-                        }
-                        break;
                     }
                 }
+                schedule_pump();
             }
         );
         watcher->setFuture(QtConcurrent::run(
@@ -640,6 +1081,39 @@ void image_service::pump() {
                     return request.resource() == id;
                 }))
                 data.notifications.insert(handle);
+    }
+    data.reclaim_metadata();
+    // Compare with the last published constraints, not just this pump's input:
+    // another subscriber may have changed shared intent since that publication.
+    for (const auto& [handle, desired] : data.desired) {
+        std::map<implementation::inspection_key, admission_constraint> current;
+        for (const auto& request : desired) {
+            const bool known = request.source.is_inspected(request.element_id);
+            const auto operation = known ? job_operation::rasterize
+                                         : job_operation::inspect_element;
+            const auto id = known
+                ? request.resource()
+                : resource_id { request.source.content_id(),
+                                request.element_id.toStdString(),
+                                {} };
+            current.emplace(
+                implementation::inspection_key { operation, id },
+                data.policy.constraint_for(id, operation)
+            );
+        }
+        for (const auto& request : data.inspections.at(handle))
+            current.emplace(
+                implementation::inspection_key { request.operation,
+                                                 request.resource() },
+                data.policy.constraint_for(
+                    request.resource(), request.operation
+                )
+            );
+        auto& previous = data.reported_constraints[handle];
+        if (previous != current) {
+            data.notifications.insert(handle);
+            previous = std::move(current);
+        }
     }
     const auto source_notifications
         = std::exchange(data.source_notifications, {});
@@ -665,9 +1139,14 @@ void image_service::pump() {
         const QPointer<image_consumer> consumer = found->second;
         if (const auto errors = failures.find(handle);
             errors != failures.end()) {
-            for (const auto& [element, reason] : errors->second) {
-                if (consumer) {
-                    Q_EMIT consumer->image_failed(element, reason);
+            for (const auto& error : errors->second) {
+                // A preceding observer may atomically replace the desired set,
+                // even with identical requests. Old errors belong to its old
+                // revision and must not cross that reentrancy boundary.
+                const auto revision = implementation_->revisions.find(handle);
+                if (consumer && revision != implementation_->revisions.end()
+                    && revision->second == error.revision) {
+                    Q_EMIT consumer->image_failed(error.element, error.reason);
                     if (!alive) {
                         return;
                     }
@@ -687,11 +1166,19 @@ service_observations image_service::observations() const {
     require_owner(this);
     auto result = implementation_->metrics;
     result.scheduling = implementation_->policy.observations();
+    result.source_records = implementation_->sources.size();
+    result.source_aliases
+        = static_cast<std::size_t>(implementation_->identities.size());
+    result.failed_resources = implementation_->failed_resources.size();
+    result.failed_inspections = implementation_->failed_inspections.size();
     for (const auto& [id, weak] : implementation_->sources) {
         static_cast<void>(id);
         if (const auto source = weak.lock()) {
             result.source_bytes
                 += static_cast<std::uint64_t>(source->bytes.size());
+            if (const auto metadata = source->metadata.load())
+                result.element_records
+                    += static_cast<std::size_t>(metadata->elements.size());
         }
     }
     return result;
@@ -729,32 +1216,39 @@ image_consumer::~image_consumer() {
     }
 }
 
-void image_consumer::replace_desired(std::vector<image_request> desired) {
+void image_consumer::replace_desired(
+    std::vector<image_request> desired,
+    std::vector<metadata_request> inspections, bool retry_failed
+) {
     if (!service_) {
         throw std::logic_error("image service has retired");
     }
-    service_->replace_desired(handle_, std::move(desired));
+    service_->replace_desired(
+        handle_, std::move(desired), std::move(inspections), retry_failed
+    );
 }
 
 QImage image_consumer::image_for(const image_request& request) const {
     if (!service_)
         return {};
-    require_owner(service_);
-    const auto& desired = service_->implementation_->desired;
-    const auto found = desired.find(handle_);
-    if (found == desired.end())
-        return {};
-    const auto resource = request.resource();
-    // Shared residency outlives individual subscriptions. A cache hit cannot
-    // authorize a request retired by this consumer's atomic replacement.
-    const bool current = std::ranges::any_of(
-        found->second,
-        [&request, &resource](const auto& accepted) {
-            return accepted.resource() == resource
-                && accepted.physical_size == request.physical_size;
-        }
-    );
-    return current ? service_->image_for(request) : QImage {};
+    // Shared cache residency cannot authorize a retired consumer request.
+    return service_->current_request(handle_, request)
+        ? service_->image_for(request)
+        : QImage {};
+}
+
+image_status image_consumer::status_for(const image_request& request) const {
+    return service_
+        ? service_->status_for(handle_, request)
+        : image_status { image_state::withdrawn, admission_constraint::none,
+                         QStringLiteral("image service has retired") };
+}
+
+image_status image_consumer::status_for(const metadata_request& request) const {
+    return service_
+        ? service_->status_for(handle_, request)
+        : image_status { image_state::withdrawn, admission_constraint::none,
+                         QStringLiteral("image service has retired") };
 }
 
 bool image_consumer::is_pending() const {

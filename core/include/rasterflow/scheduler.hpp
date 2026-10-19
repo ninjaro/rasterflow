@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rasterflow {
@@ -35,7 +36,13 @@ struct resource_id {
 using consumer_handle = std::uint64_t;
 using render_job_id = std::uint64_t;
 
-enum class job_operation { prepare_source, rasterize };
+enum class job_operation {
+    prepare_source,
+    inspect_element,
+    enumerate_elements,
+    rasterize
+};
+enum class admission_constraint { none, in_flight_budget, resident_budget };
 
 struct image_demand {
     resource_id resource;
@@ -44,6 +51,19 @@ struct image_demand {
     bool required { true };
     int priority {};
     std::optional<std::int64_t> deadline_us;
+    // Monotonic expected use is a scheduling hint, not a delivery deadline.
+    std::optional<std::int64_t> expected_use_us {};
+};
+
+// Geometry/catalog work has no pixel demand or residency. Equivalent queries
+// share work across consumers; render_options must be empty.
+struct inspection_demand {
+    resource_id resource;
+    job_operation operation { job_operation::inspect_element };
+    bool required { true };
+    int priority {};
+    std::optional<std::int64_t> deadline_us {};
+    std::optional<std::int64_t> expected_use_us {};
 };
 
 struct render_job {
@@ -70,6 +90,10 @@ struct scheduler_observations {
     std::uint64_t completed_jobs {};
     std::uint64_t failed_jobs {};
     std::uint64_t completed_source_jobs {};
+    std::size_t resource_records {};
+    std::size_t source_records {};
+    std::size_t inspection_records {};
+    std::uint64_t completed_inspection_jobs {};
 };
 
 // Single-owner, clock-injected policy. The executor owns images, threads and
@@ -84,7 +108,11 @@ public:
     void forget_source(const std::string& source_id);
     void replace_desired(
         consumer_handle consumer, std::vector<image_demand> desired,
-        std::int64_t now_us
+        std::int64_t now_us, bool retry_failed = true
+    );
+    void replace_inspections(
+        consumer_handle consumer, std::vector<inspection_demand> desired,
+        std::int64_t now_us, bool retry_failed = true
     );
     void retire_consumer(consumer_handle consumer, std::int64_t now_us);
     [[nodiscard]] std::vector<render_job> dispatch(std::int64_t now_us);
@@ -98,6 +126,11 @@ public:
     );
     [[nodiscard]] std::optional<pixel_size>
     ready_size(const resource_id&) const;
+    // Most recent admission decision. Intent/limit changes clear this until
+    // dispatch evaluates the current demand again; worker queueing is pending.
+    [[nodiscard]] admission_constraint constraint_for(
+        const resource_id&, job_operation operation = job_operation::rasterize
+    ) const;
     [[nodiscard]] std::vector<resource_id> take_evictions();
     [[nodiscard]] scheduler_observations observations() const;
     void set_limits(scheduler_limits limits, std::int64_t now_us);
@@ -112,34 +145,46 @@ private:
         std::int64_t estimated_us { 1000 };
         bool cancel_requested {};
         bool failed {};
+        admission_constraint blocked { admission_constraint::none };
     };
 
     scheduler_limits limits_;
     consumer_handle next_consumer_ { 1 };
     render_job_id next_job_ { 1 };
     std::map<consumer_handle, std::vector<image_demand>> consumers_;
+    std::map<consumer_handle, std::vector<inspection_demand>> inspections_;
     std::map<resource_id, resource_state> resources_;
     std::vector<resource_id> evictions_;
     std::uint64_t completed_ {};
     std::uint64_t failed_ {};
 
-    struct source_preparation {
+    struct preparation_state {
         std::uint64_t working_bytes {};
         std::int64_t queued_us {};
         std::optional<render_job> running;
         bool finished {};
         bool failed {};
+        admission_constraint blocked { admission_constraint::none };
+        bool cancel_requested {};
+        std::int64_t estimated_us { 1000 };
     };
 
-    std::map<std::string, source_preparation> sources_;
+    using inspection_key = std::pair<job_operation, resource_id>;
+    std::map<std::string, preparation_state> sources_;
+    std::map<inspection_key, preparation_state> inspection_states_;
     std::uint64_t completed_sources_ {};
+    std::uint64_t completed_inspections_ {};
 
     [[nodiscard]] std::vector<image_demand>
     demand_for(const resource_id&) const;
+    [[nodiscard]] std::vector<inspection_demand>
+    inspections_for(const inspection_key&) const;
     [[nodiscard]] static pixel_size
     target_for(const std::vector<image_demand>&);
     void reconcile(std::int64_t now_us);
     void trim();
+    void clear_constraints();
+    void reclaim_unused_resources();
 };
 }
 #endif
