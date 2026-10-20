@@ -163,6 +163,43 @@ Live source, alias, resource and failure record counts expose lifecycle retentio
 separately from pixels. Protective capacity limits are ceilings, not targets to
 fill or measurements of total process memory.
 
+Debug policy recording
+----------------------
+
+The optional diagnostics::recording_scheduler decorates the same core policy.
+Capture is off by default and must start before any scheduler operation. It
+records native policy inputs, completion ordering and measured durations,
+dispatched jobs, cancellation state, admission constraints, evictions, rejected
+operations and aggregate state. It retains no SVG bytes, pixels or application
+objects. A Debug build is required to start or finish recording; Release
+explicitly rejects the request.
+
+Both event count and logical payload bytes bound retained history. Payload
+accounting includes record objects and copied string/vector contents, excluding
+allocator overhead. One pending record adds temporary storage; explicitly
+returned snapshots are caller-owned storage outside the ring limit. Oversized
+records and ring overflow increment dropped_events without rejecting application
+work or waiting for diagnostic capacity. Enabled capture has measurement overhead.
+Finishing capture releases its internal history. Capture cannot restart midway
+through an existing session.
+
+diagnostics::replay runs the captured inputs against the core without workers or
+wall-clock timing. It checks every recorded result, cancellation set and
+aggregate state, reporting the first differing sequence. Dropped events and
+sequence gaps are incomplete captures, never successful replay. Replay tests
+policy consistency with the supplied completion costs/order; they do not
+reproduce SVG pixels, machine scheduling, process memory or interactive latency.
+These are current native diagnostic values, not a persisted data format.
+
+The Qt image_service exposes start_debug_recording and finish_debug_recording
+on its owner thread. Start immediately after constructing a fresh service,
+before registering sources or creating consumers. Worker preparation,
+inspection and raster completions then enter the same capture with their actual
+owner-thread delivery order and measured costs. Finishing diagnostics leaves
+the service and its consumers usable. The Release service uses the ordinary
+scheduler directly and contains no recorder or event ring. No environment
+variable enables capture implicitly, and Peepbooth is not consulted.
+
 Packaging
 ---------
 

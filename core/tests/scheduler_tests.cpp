@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <string>
 
+int scheduler_trace_test_groups();
+
 namespace {
 void require(bool condition, const char* message) {
     if (!condition) {
@@ -1018,7 +1020,8 @@ int main() {
         generations_and_growth();
         admission_and_priority();
         failure_and_atomic_validation();
-        std::cout << "21 scheduler groups passed\n";
+        std::cout << 21 + scheduler_trace_test_groups()
+                  << " scheduler groups passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

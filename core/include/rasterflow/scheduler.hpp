@@ -73,6 +73,7 @@ struct render_job {
     std::int64_t queued_at_us {};
     std::uint64_t reserved_bytes {};
     job_operation operation { job_operation::rasterize };
+    bool operator==(const render_job&) const = default;
 };
 
 struct scheduler_limits {
@@ -94,6 +95,7 @@ struct scheduler_observations {
     std::size_t source_records {};
     std::size_t inspection_records {};
     std::uint64_t completed_inspection_jobs {};
+    bool operator==(const scheduler_observations&) const = default;
 };
 
 // Single-owner, clock-injected policy. The executor owns images, threads and

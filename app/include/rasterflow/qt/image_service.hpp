@@ -2,6 +2,7 @@
 #define RASTERFLOW_QT_IMAGE_SERVICE_HPP
 
 #include "rasterflow/scheduler.hpp"
+#include "rasterflow/scheduler_trace.hpp"
 
 #include <QByteArray>
 #include <QImage>
@@ -183,6 +184,11 @@ public:
     // Deadlines use this service-local monotonic microsecond clock.
     [[nodiscard]] std::int64_t now_us() const;
     void set_limits(scheduler_limits limits);
+    // Explicit, owner-thread Debug diagnostics. Start before source/consumer
+    // operations; finish returns a bounded native capture and releases history.
+    // NDEBUG builds reject these operations, and never construct a recorder.
+    void start_debug_recording(diagnostics::trace_limits limits = {});
+    [[nodiscard]] diagnostics::scheduler_trace finish_debug_recording();
 
 signals:
     void source_ready(const QString& content_id);

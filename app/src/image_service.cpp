@@ -510,7 +510,11 @@ public:
             );
     }
 
+#ifndef NDEBUG
+    diagnostics::recording_scheduler policy;
+#else
     scheduler policy;
+#endif
     QElapsedTimer clock;
     QThreadPool pool;
     bool pump_queued {};
@@ -1201,6 +1205,25 @@ void image_service::set_limits(scheduler_limits limits) {
     implementation_->pool.setMaxThreadCount(static_cast<int>(limits.maximum_jobs
     ));
     schedule_pump();
+}
+
+void image_service::start_debug_recording(diagnostics::trace_limits limits) {
+    require_owner(this);
+#ifndef NDEBUG
+    implementation_->policy.start_recording(limits);
+#else
+    static_cast<void>(limits);
+    throw std::logic_error("scheduler recording requires a Debug build");
+#endif
+}
+
+diagnostics::scheduler_trace image_service::finish_debug_recording() {
+    require_owner(this);
+#ifndef NDEBUG
+    return implementation_->policy.finish_recording();
+#else
+    throw std::logic_error("scheduler recording requires a Debug build");
+#endif
 }
 
 image_consumer::image_consumer(

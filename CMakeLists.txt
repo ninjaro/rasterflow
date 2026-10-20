@@ -15,20 +15,6 @@ if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif ()
 
-set(QT_MAJOR_VERSION 6)
-set(QT_DEFAULT_MAJOR_VERSION 6)
-find_package(Qt6 6.0 CONFIG REQUIRED COMPONENTS
-        Concurrent
-        Core
-        Gui
-        Svg
-)
-
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
-
-
 function(ecosystem_apply_defaults target_name)
     get_target_property(target_type ${target_name} TYPE)
     set(target_scope PRIVATE)
@@ -376,21 +362,15 @@ endfunction()
 
 set(RASTERFLOW_CORE_CORE_HEADERS
         ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler_trace.hpp
 )
 set(RASTERFLOW_CORE_CORE_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler_trace.cpp
 )
 set(RASTERFLOW_CORE_CORE_RUNTIME_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler.cpp
-)
-set(RASTERFLOW_QT_QT_HEADERS
-        ${CMAKE_CURRENT_SOURCE_DIR}/app/include/rasterflow/qt/image_service.hpp
-)
-set(RASTERFLOW_QT_QT_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/app/src/image_service.cpp
-)
-set(RASTERFLOW_QT_QT_RUNTIME_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/app/src/image_service.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler_trace.cpp
 )
 add_library(core__core STATIC
     ${RASTERFLOW_CORE_CORE_HEADERS}
@@ -409,37 +389,6 @@ set_target_properties(core__core PROPERTIES OUTPUT_NAME rasterflow_core)
 ecosystem_apply_defaults(core__core)
 
 target_compile_definitions(core__core
-        PRIVATE
-        ECOSYSTEM_PROJECT_VERSION="${PROJECT_VERSION}"
-)
-
-
-add_library(qt__qt STATIC
-    ${RASTERFLOW_QT_QT_HEADERS}
-    ${RASTERFLOW_QT_QT_SOURCES}
-)
-
-target_compile_features(qt__qt PUBLIC cxx_std_20)
-
-target_include_directories(qt__qt PUBLIC
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/app/include>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/app/tests/include>"
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
-)
-
-target_link_libraries(qt__qt PUBLIC
-    Qt6::Concurrent
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Svg
-    core__core
-)
-
-set_target_properties(qt__qt PROPERTIES OUTPUT_NAME rasterflow_qt)
-
-ecosystem_apply_defaults(qt__qt)
-
-target_compile_definitions(qt__qt
         PRIVATE
         ECOSYSTEM_PROJECT_VERSION="${PROJECT_VERSION}"
 )
@@ -497,13 +446,7 @@ install(TARGETS core__core EXPORT rasterflowTargets
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 
-install(TARGETS qt__qt EXPORT rasterflowTargets
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-)
-
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/app/include/rasterflow/qt/image_service.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow/qt")
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler_trace.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 
 include(CMakePackageConfigHelpers)
 set(_rasterflow_package_dir "${CMAKE_CURRENT_BINARY_DIR}/rasterflow-package")
@@ -514,16 +457,6 @@ if (TARGET rasterflow::core__core)
 endif ()
 set(_rasterflow_saved_kde "${ECOSYSTEM_PROFILE_KDE}")
 set(ECOSYSTEM_PROFILE_KDE "@ECOSYSTEM_PROFILE_KDE@")
-set(QT_MAJOR_VERSION 6)
-set(QT_DEFAULT_MAJOR_VERSION 6)
-find_package(Qt6 6.0 CONFIG REQUIRED COMPONENTS
-        Concurrent
-        Core
-        Gui
-        Svg
-)
-
-
 set(ECOSYSTEM_PROFILE_KDE "${_rasterflow_saved_kde}")
 unset(_rasterflow_saved_kde)
 

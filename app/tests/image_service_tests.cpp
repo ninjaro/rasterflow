@@ -7,6 +7,7 @@
 #include <QSvgRenderer>
 #include <QtTest>
 
+#include <algorithm>
 #include <future>
 #include <memory>
 #include <thread>
@@ -94,6 +95,150 @@ void verify_replacement(
     );
 }
 
+}
+
+void image_service_tests::debug_recording_replays_actual_worker_order() {
+    image_service service(this, { 2, 1000000, 1000000 });
+#ifndef NDEBUG
+    service.start_debug_recording();
+#else
+    bool rejected = false;
+    try {
+        service.start_debug_recording();
+    } catch (const std::logic_error& error) {
+        rejected
+            = QString::fromUtf8(error.what()).contains(QStringLiteral("Debug"));
+    }
+    QVERIFY(rejected);
+#endif
+    QObject owner;
+    auto* first = service.create_consumer(&owner);
+    auto* second = service.create_consumer(&owner);
+    auto desired = request(service.register_source(svg()));
+    desired.expected_use_us = service.now_us() + 100000;
+    first->replace_desired({ desired });
+    second->replace_desired({ desired });
+    QTRY_VERIFY_WITH_TIMEOUT(!second->image_for(desired).isNull(), 5000);
+    QCOMPARE(
+        first->image_for(desired).constBits(),
+        second->image_for(desired).constBits()
+    );
+    QCOMPARE(service.observations().scheduling.completed_jobs, 1ULL);
+    // Independent sources admit parallel jobs. Capture the actual completion
+    // order rather than assuming which worker finishes first.
+    const auto parallel_first
+        = request(service.register_source(svg("#00ff00")));
+    const auto parallel_second = request(service.register_source(svg("blue")));
+    first->replace_desired({ parallel_first });
+    second->replace_desired({ parallel_second });
+    QTRY_VERIFY_WITH_TIMEOUT(
+        !first->image_for(parallel_first).isNull()
+            && !second->image_for(parallel_second).isNull(),
+        5000
+    );
+    QCOMPARE(
+        first->image_for(parallel_first).pixelColor(10, 10), QColor(Qt::green)
+    );
+    QCOMPARE(
+        second->image_for(parallel_second).pixelColor(10, 10), QColor(Qt::blue)
+    );
+    first->replace_desired({});
+    QVERIFY(!second->image_for(parallel_second).isNull());
+    second->replace_desired({});
+    service.set_limits({ 2, 0, 1000000 });
+    QTRY_COMPARE(
+        service.observations().scheduling.resident_images, std::size_t(0)
+    );
+    const auto broken = service.register_source(QByteArray("not an SVG"));
+    QTRY_VERIFY_WITH_TIMEOUT(!broken.error().isEmpty(), 5000);
+#ifndef NDEBUG
+    const auto trace = service.finish_debug_recording();
+    QCOMPARE(trace.dropped_events, 0ULL);
+    const auto replayed = rasterflow::diagnostics::replay(trace);
+    QVERIFY2(replayed.matched, replayed.reason.c_str());
+    QCOMPARE(replayed.checked_events, trace.events.size());
+    using rasterflow::diagnostics::trace_operation;
+    const auto observed_job = [&](rasterflow::job_operation operation) {
+        return std::ranges::any_of(trace.events, [&](const auto& event) {
+            return std::ranges::any_of(event.output.jobs, [&](const auto& job) {
+                return job.operation == operation;
+            });
+        });
+    };
+    QVERIFY(observed_job(rasterflow::job_operation::prepare_source));
+    QVERIFY(observed_job(rasterflow::job_operation::inspect_element));
+    QVERIFY(observed_job(rasterflow::job_operation::rasterize));
+    QVERIFY(std::ranges::any_of(trace.events, [](const auto& event) {
+        return event.output.jobs.size() == 2;
+    }));
+    QVERIFY(std::ranges::any_of(trace.events, [](const auto& event) {
+        return event.input.operation == trace_operation::take_evictions
+            && !event.output.evictions.empty();
+    }));
+    QVERIFY(std::ranges::any_of(trace.events, [](const auto& event) {
+        return event.input.operation == trace_operation::complete
+            && !event.input.success && !event.output.accepted;
+    }));
+#else
+    bool finish_rejected = false;
+    try {
+        static_cast<void>(service.finish_debug_recording());
+    } catch (const std::logic_error&) {
+        finish_rejected = true;
+    }
+    QVERIFY(finish_rejected);
+#endif
+    // Ending diagnostics does not retire the service or change its rendering.
+    const auto next = request(service.register_source(svg("blue")));
+    first->replace_desired({ next });
+    QTRY_VERIFY_WITH_TIMEOUT(!first->image_for(next).isNull(), 5000);
+    QCOMPARE(first->image_for(next).pixelColor(10, 10), QColor(Qt::blue));
+}
+
+void image_service_tests::debug_recording_bounds_do_not_change_rendering() {
+    image_service service(this);
+#ifndef NDEBUG
+    service.start_debug_recording({ 2, 4096 });
+#endif
+    QObject owner;
+    auto* consumer = service.create_consumer(&owner);
+    const auto desired = request(service.register_source(svg()));
+    consumer->replace_desired({ desired });
+    QTRY_VERIFY_WITH_TIMEOUT(!consumer->image_for(desired).isNull(), 5000);
+    QCOMPARE(consumer->image_for(desired).pixelColor(10, 10), QColor(Qt::red));
+#ifndef NDEBUG
+    const auto trace = service.finish_debug_recording();
+    QVERIFY(trace.events.size() <= 2);
+    QVERIFY(trace.payload_bytes <= 4096);
+    QVERIFY(trace.dropped_events > 0);
+    const auto incomplete = rasterflow::diagnostics::replay(trace);
+    QVERIFY(!incomplete.matched);
+    QVERIFY(!incomplete.reason.empty());
+#endif
+}
+
+void image_service_tests::debug_recording_requires_fresh_owner_thread_service(
+) {
+    image_service service(this);
+    auto foreign = std::async(std::launch::async, [&] {
+        try {
+            service.start_debug_recording();
+        } catch (const std::logic_error& error) {
+            return QString::fromUtf8(error.what())
+                .contains(QStringLiteral("owner"));
+        }
+        return false;
+    });
+    QVERIFY(foreign.get());
+    QObject owner;
+    static_cast<void>(service.create_consumer(&owner));
+    bool rejected = false;
+    try {
+        service.start_debug_recording();
+    } catch (const std::logic_error&) {
+        rejected = true;
+    }
+    QVERIFY(rejected);
 }
 
 void image_service_tests::required_size_precedes_speculative_growth() {

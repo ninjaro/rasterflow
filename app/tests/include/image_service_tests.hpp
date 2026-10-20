@@ -6,6 +6,9 @@
 class image_service_tests final : public QObject {
     Q_OBJECT
 private slots:
+    void debug_recording_replays_actual_worker_order();
+    void debug_recording_bounds_do_not_change_rendering();
+    void debug_recording_requires_fresh_owner_thread_service();
     void required_size_precedes_speculative_growth();
     void speculative_work_does_not_hold_required_readiness();
     void speculative_residency_releases_pressure_and_recovers();
