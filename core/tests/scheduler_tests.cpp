@@ -5,8 +5,15 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 int scheduler_trace_test_groups();
+int operation_cost_test_groups();
+int obligation_test_groups();
+int bypass_test_groups();
+int bypass_model_examples(std::ostream& output);
+int fairness_order_oracle(std::istream& input, std::ostream& output);
+int fairness_oracle_test_groups();
 
 namespace {
 void require(bool condition, const char* message) {
@@ -22,6 +29,225 @@ rasterflow::image_demand image(std::string source, int side = 100) {
              true,
              0,
              std::nullopt };
+}
+
+void deferred_preparation_inherits_live_work_class() {
+    using enum rasterflow::preparation_intent;
+    rasterflow::scheduler queue({ 1, 1000000, 1000000 });
+    const auto future = queue.create_consumer();
+    const auto current = queue.create_consumer();
+    queue.prepare_source("cold", 100, 1, deferred);
+    require(queue.dispatch(2).empty(), "deferred registration is idle");
+    auto speculative = image("cold");
+    speculative.required = false;
+    speculative.priority = 100;
+    speculative.deadline_us = 0;
+    queue.replace_desired(future, { speculative }, 3);
+    auto needed = image("ready");
+    needed.priority = -100;
+    queue.replace_desired(current, { needed }, 4);
+    auto job = queue.dispatch(5).at(0);
+    require(
+        job.resource.source_id == "ready",
+        "required raster precedes speculative preparation"
+    );
+    require(
+        queue.complete(job.id, true, job.reserved_bytes, 6, 1),
+        "required raster accepted"
+    );
+    job = queue.dispatch(7).at(0);
+    require(
+        job.operation == rasterflow::job_operation::prepare_source,
+        "speculation owns preparation when alone"
+    );
+    queue.retire_consumer(future, 8);
+    require(
+        queue.canceled_jobs() == std::vector { job.id },
+        "last owner cancels running preparation"
+    );
+    queue.replace_inspections(
+        current,
+        { { { "cold", {}, {} }, rasterflow::job_operation::prepare_source } }, 9
+    );
+    require(
+        queue.dispatch(10).empty(),
+        "returning required demand waits for cancellation acknowledgement"
+    );
+    require(
+        !queue.complete(job.id, true, 0, 11, 1),
+        "withdrawn preparation cannot publish stale success"
+    );
+    const auto replacement = queue.dispatch(12).at(0);
+    require(
+        replacement.id != job.id
+            && replacement.operation
+                == rasterflow::job_operation::prepare_source,
+        "returning readiness gets a new preparation"
+    );
+    require(
+        queue.complete(replacement.id, true, 0, 13, 1), "replacement accepted"
+    );
+    require(
+        queue.observations().failed_jobs == 0
+            && queue.observations().completed_source_jobs == 1,
+        "cancellation is neither failure nor accepted work"
+    );
+    require(
+        queue.dispatch(14).empty(),
+        "readiness does not inspect geometry or render pixels"
+    );
+}
+
+void preparation_promotion_and_withdrawal_follow_shared_owners() {
+    using enum rasterflow::preparation_intent;
+    for (const bool withdraw : { false, true }) {
+        rasterflow::scheduler queue({ 1, 1000000, 1000000 });
+        const auto future = queue.create_consumer();
+        const auto current = queue.create_consumer();
+        queue.prepare_source("a", 100, 1, deferred);
+        queue.prepare_source("b", 100, 1, deferred);
+        queue.replace_inspections(
+            future,
+            { { { "a", "face", {} },
+                rasterflow::job_operation::inspect_element,
+                false,
+                100,
+                0,
+                0 } },
+            2
+        );
+        queue.replace_inspections(
+            current,
+            { { { "a", {}, {} },
+                rasterflow::job_operation::prepare_source,
+                true,
+                -1,
+                50,
+                50 },
+              { { "b", {}, {} },
+                rasterflow::job_operation::prepare_source,
+                true,
+                0,
+                100,
+                100 } },
+            3
+        );
+        if (withdraw)
+            queue.replace_inspections(
+                current,
+                { { { "b", {}, {} },
+                    rasterflow::job_operation::prepare_source,
+                    true,
+                    -100 } },
+                4
+            );
+        auto job = queue.dispatch(5).at(0);
+        require(
+            job.resource.source_id == "b",
+            withdraw ? "withdrawn required owner demotes shared preparation"
+                     : "speculative urgency does not contaminate required "
+                       "preparation"
+        );
+        require(
+            queue.complete(job.id, true, 0, 6, 1), "first preparation accepted"
+        );
+        job = queue.dispatch(7).at(0);
+        queue.retire_consumer(current, 8);
+        require(
+            queue.canceled_jobs().empty(),
+            "speculative survivor keeps shared preparation alive"
+        );
+        queue.retire_consumer(future, 9);
+        require(
+            queue.canceled_jobs() == std::vector { job.id },
+            "all shared owners withdrawn"
+        );
+        require(
+            !queue.complete(job.id, false, 0, 10, 1),
+            "canceled failure discarded"
+        );
+        require(queue.dispatch(11).empty(), "abandoned work is not retried");
+    }
+}
+
+void preparation_hints_and_budget_are_live() {
+    using enum rasterflow::preparation_intent;
+    for (const bool deadline : { false, true }) {
+        rasterflow::scheduler queue({ 1, 1000000, 100 });
+        const auto consumer = queue.create_consumer();
+        queue.prepare_source("a", 101, 1, deferred);
+        queue.prepare_source("b", 101, 1, deferred);
+        rasterflow::inspection_demand a {
+            { "a", {}, {} }, rasterflow::job_operation::prepare_source
+        };
+        auto b = a;
+        b.resource.source_id = "b";
+        if (deadline) {
+            a.deadline_us = 10;
+            b.deadline_us = 20;
+        } else {
+            a.expected_use_us = 10;
+            b.expected_use_us = 20;
+        }
+        queue.replace_inspections(consumer, { a, b }, 2);
+        require(
+            queue.dispatch(3).empty(), "source bytes obey in-flight admission"
+        );
+        require(
+            queue.constraint_for(a.resource)
+                == rasterflow::admission_constraint::in_flight_budget,
+            "preparation constraint exposed"
+        );
+        // Replace the live hint ordering while blocked.
+        if (deadline)
+            b.deadline_us = 0;
+        else
+            b.expected_use_us = 0;
+        queue.replace_inspections(consumer, { a, b }, 4);
+        queue.set_limits({ 1, 1000000, 101 }, 5);
+        const auto job = queue.dispatch(6).at(0);
+        require(
+            job.resource.source_id == "b",
+            "latest deadline/expected-use ordering inherited by preparation"
+        );
+        require(
+            queue.complete(job.id, true, 0, 7, 1),
+            "hinted preparation completes"
+        );
+        a.priority = 10;
+        queue.replace_inspections(consumer, { a }, 8);
+        require(
+            queue.dispatch(9).at(0).resource.source_id == "a",
+            "live priority survives shared updates"
+        );
+    }
+}
+
+void required_registration_remains_explicit_and_idempotent() {
+    using enum rasterflow::preparation_intent;
+    rasterflow::scheduler queue;
+    queue.prepare_source("a", 100, 1, deferred);
+    queue.prepare_source("a", 100, 2);
+    auto job = queue.dispatch(3).at(0);
+    require(
+        queue.complete(job.id, true, 0, 4, 1),
+        "default registration requires readiness"
+    );
+    queue.prepare_source("a", 100, 5);
+    queue.prepare_source("a", 100, 6, deferred);
+    require(
+        queue.dispatch(7).empty(),
+        "duplicate registrations never repeat completed preparation"
+    );
+    require(
+        queue.observations().source_records == 1,
+        "one record per source identity"
+    );
+    queue.forget_source("a");
+    require(
+        queue.observations().source_records == 0,
+        "registration intent retires with source"
+    );
 }
 
 void geometry() {
@@ -194,6 +420,212 @@ void admission_and_priority() {
     require(
         queue.dispatch(7).empty(),
         "oversize work does not bypass in-flight budget"
+    );
+}
+
+void sustained_higher_priority_arrivals_expose_fairness_limit() {
+    // Characterize RF-SCHED-01's unresolved cross-priority fairness contract,
+    // not a desired starvation guarantee. No elapsed-time bound is assumed.
+    rasterflow::scheduler queue({ 1, 0, 100000 });
+    const auto waiting = queue.create_consumer();
+    const auto arriving = queue.create_consumer();
+    const auto persistent = image("persistent-low");
+    queue.replace_desired(waiting, { persistent }, 1);
+    for (int index = 0; index < 100; ++index) {
+        const auto now = 2 + index * 3;
+        auto next = image("priority-arrival-" + std::to_string(index));
+        next.priority = 1;
+        queue.replace_desired(arriving, { next }, now);
+        const auto jobs = queue.dispatch(now + 1);
+        require(
+            jobs.size() == 1 && jobs[0].resource == next.resource,
+            "strict priority lets every new higher-priority request bypass "
+            "persistent required work"
+        );
+        require(
+            queue.complete(
+                jobs[0].id, true, rasterflow::pixel_bytes(jobs[0].size),
+                now + 2, 1
+            ),
+            "higher-priority arrival completes with available capacity"
+        );
+        require(
+            !queue.ready_size(persistent.resource),
+            "persistent required request remains unserved during arrivals"
+        );
+        static_cast<void>(queue.take_evictions());
+    }
+    queue.retire_consumer(arriving, 302);
+    const auto jobs = queue.dispatch(303);
+    require(
+        jobs.size() == 1 && jobs[0].resource == persistent.resource
+            && jobs[0].queued_at_us == 1,
+        "persistent request retains its queue age and runs after higher "
+        "priority demand ends"
+    );
+    require(
+        queue.complete(
+            jobs[0].id, true, rasterflow::pixel_bytes(jobs[0].size), 304, 1
+        ) && queue.observations().completed_jobs == 101,
+        "pending request was delayed rather than lost or budget-blocked"
+    );
+}
+
+void equal_rank_arrivals_preserve_queue_age() {
+    rasterflow::scheduler queue({ 1, 0, 100000 });
+    const auto waiting = queue.create_consumer();
+    const auto arriving = queue.create_consumer();
+    const auto persistent = image("z-persistent");
+    queue.replace_desired(waiting, { persistent }, 1);
+    for (int index = 0; index < 100; ++index) {
+        const auto now = 2 + index * 3;
+        const auto next = image("a-arrival-" + std::to_string(index));
+        queue.replace_desired(arriving, { next }, now);
+        // Refreshing unchanged intent must not make older queued work younger.
+        queue.replace_desired(waiting, { persistent }, now);
+        const auto jobs = queue.dispatch(now + 1);
+        const auto& expected = index == 0 ? persistent : next;
+        require(
+            jobs.size() == 1 && jobs[0].resource == expected.resource,
+            "equal-rank arrivals cannot overtake older required work"
+        );
+        require(
+            index != 0 || jobs[0].queued_at_us == 1,
+            "unchanged intent preserves original queue age"
+        );
+        require(
+            queue.complete(
+                jobs[0].id, true, rasterflow::pixel_bytes(jobs[0].size),
+                now + 2, 1
+            ),
+            "equally ranked required work completes"
+        );
+        static_cast<void>(queue.take_evictions());
+    }
+    require(
+        queue.observations().completed_jobs == 100
+            && queue.ready_size(persistent.resource).has_value()
+            && queue.dispatch(302).empty(),
+        "persistent result stays useful without duplicate work"
+    );
+}
+
+void deadlines_and_hints_precede_age_within_priority() {
+    const auto first_job = [](rasterflow::image_demand older,
+                              rasterflow::image_demand arriving) {
+        rasterflow::scheduler queue({ 1, 1000000, 1000000 });
+        const auto first = queue.create_consumer();
+        const auto second = queue.create_consumer();
+        queue.replace_desired(first, { std::move(older) }, 1);
+        queue.replace_desired(second, { std::move(arriving) }, 2);
+        return queue.dispatch(3).at(0);
+    };
+    auto older = image("z-older");
+    auto arriving = image("a-arriving");
+    arriving.priority = 1;
+    require(
+        first_job(older, arriving).resource == arriving.resource,
+        "ordinary explicit priority precedes older queue age"
+    );
+    older.deadline_us = 0;
+    older.expected_use_us = 0;
+    require(
+        first_job(older, arriving).resource == arriving.resource,
+        "even a missed deadline does not currently override explicit priority"
+    );
+    arriving.priority = 0;
+    require(
+        first_job(older, arriving).resource == older.resource,
+        "an overdue deadline remains useful within its priority class"
+    );
+    older.deadline_us = 10000;
+    arriving.deadline_us = 2000;
+    require(
+        first_job(older, arriving).resource == arriving.resource,
+        "an earlier cost-adjusted deadline precedes queue age"
+    );
+    arriving.deadline_us.reset();
+    arriving.expected_use_us = 0;
+    require(
+        first_job(older, arriving).resource == older.resource,
+        "anticipated use cannot displace a declared deadline of equal priority"
+    );
+    older.deadline_us.reset();
+    older.expected_use_us = 10000;
+    require(
+        first_job(older, arriving).resource == arriving.resource,
+        "earlier anticipated use precedes queue age without becoming a deadline"
+    );
+}
+
+void priority_order_preserves_admission_constraints() {
+    using rasterflow::admission_constraint;
+    rasterflow::scheduler queue({ 1, 0, 100000 });
+    const auto waiting = queue.create_consumer();
+    const auto arriving = queue.create_consumer();
+    const auto prefetching = queue.create_consumer();
+    auto blocked = image("oversized-required", 1000);
+    blocked.priority = 1;
+    blocked.deadline_us = 0;
+    auto speculative = image("old-speculative");
+    speculative.required = false;
+    speculative.priority = std::numeric_limits<int>::max();
+    speculative.deadline_us = 0;
+    queue.replace_desired(prefetching, { speculative }, 1);
+    queue.replace_desired(waiting, { blocked }, 2);
+    const auto required = image("fitting-required");
+    queue.replace_desired(arriving, { required }, 3);
+    auto jobs = queue.dispatch(4);
+    require(
+        jobs.size() == 1 && jobs[0].resource == required.resource
+            && queue.constraint_for(blocked.resource)
+                == admission_constraint::in_flight_budget,
+        "a constrained higher-priority request cannot block fitting required "
+        "work or lend precedence to old high-priority speculation"
+    );
+    require(
+        queue.dispatch(5).empty(), "priority cannot exceed worker capacity"
+    );
+    require(
+        queue.complete(
+            jobs[0].id, true, rasterflow::pixel_bytes(jobs[0].size), 6, 1
+        ),
+        "fitting required work publishes"
+    );
+    require(
+        queue.dispatch(7).empty()
+            && queue.constraint_for(blocked.resource)
+                == admission_constraint::in_flight_budget
+            && queue.constraint_for(speculative.resource)
+                == admission_constraint::resident_budget,
+        "neither required priority nor speculation bypasses admission budgets"
+    );
+    queue.set_limits({ 1, 0, 10000000 }, 8);
+    jobs = queue.dispatch(9);
+    require(
+        jobs.size() == 1 && jobs[0].resource == blocked.resource
+            && jobs[0].queued_at_us == 2,
+        "blocked required work retains its age and recovers when it fits"
+    );
+    require(
+        queue.complete(
+            jobs[0].id, true, rasterflow::pixel_bytes(jobs[0].size), 10, 1
+        ),
+        "required work may exceed the soft residency limit"
+    );
+    queue.retire_consumer(waiting, 11);
+    queue.retire_consumer(arriving, 12);
+    queue.set_limits({ 1, 100000, 100000 }, 13);
+    jobs = queue.dispatch(14);
+    require(
+        jobs.size() == 1 && jobs[0].resource == speculative.resource,
+        "speculation progresses once required work and resource pressure end"
+    );
+    require(
+        queue.complete(
+            jobs[0].id, true, rasterflow::pixel_bytes(jobs[0].size), 15, 1
+        ) && queue.observations().running_jobs == 0,
+        "admission recovery leaves no outstanding job"
     );
 }
 
@@ -997,8 +1429,18 @@ void admission_constraints_follow_current_decisions() {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--fairness-order")
+            return fairness_order_oracle(std::cin, std::cout);
+        if (argc == 2 && std::string_view(argv[1]) == "--bypass-examples")
+            return bypass_model_examples(std::cout);
+        if (argc != 1)
+            throw std::invalid_argument("unknown scheduler test argument");
+        deferred_preparation_inherits_live_work_class();
+        preparation_promotion_and_withdrawal_follow_shared_owners();
+        preparation_hints_and_budget_are_live();
+        required_registration_remains_explicit_and_idempotent();
         inspection_jobs_share_capacity_and_lifetime();
         inspection_admission_order_and_failure_are_explicit();
         unused_resource_records_are_reclaimed();
@@ -1019,8 +1461,14 @@ int main() {
         cancellation_and_returning_demand();
         generations_and_growth();
         admission_and_priority();
+        sustained_higher_priority_arrivals_expose_fairness_limit();
+        equal_rank_arrivals_preserve_queue_age();
+        deadlines_and_hints_precede_age_within_priority();
+        priority_order_preserves_admission_constraints();
         failure_and_atomic_validation();
-        std::cout << 21 + scheduler_trace_test_groups()
+        std::cout << 29 + scheduler_trace_test_groups()
+                + operation_cost_test_groups() + fairness_oracle_test_groups()
+                + obligation_test_groups() + bypass_test_groups()
                   << " scheduler groups passed\n";
         return 0;
     } catch (const std::exception& error) {

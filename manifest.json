@@ -3,6 +3,9 @@
   "description": "Shared SVG raster preparation and demand scheduling.",
   "version": "0.1.0",
   "cpp_standard": 20,
+  "qt": {
+    "minimum_version": "6.9"
+  },
   "facade": "core:core",
   "install_artifacts": [
     "core:core",
@@ -42,7 +45,8 @@
       "root": "app",
       "owns": [
         "include",
-        "src"
+        "src",
+        "benchmarks"
       ],
       "dependencies": [
         "core:core"

@@ -1,0 +1,145 @@
+profile	asset	element	width	height	source_bytes	preparation_worker_us	inspection_worker_us	raster_worker_us	context	source	preparation_job	inspection_job	raster_job	evidence
+debug	cards_42	club_1	427	640	22750578	2111930	1316	13801	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:1
+debug	cards_42	club_1	427	640	22750578	1869906	490	7568	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:2
+debug	cards_42	club_1	427	640	22750578	1660471	639	7813	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:3
+debug	cards_42	club_1	427	640	22750578	1648634	538	7515	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:4
+debug	cards_42	club_1	427	640	22750578	1959836	1417	15557	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:5
+debug	cards_42	club_1	427	640	22750578	1899391	550	8575	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:6
+debug	cards_42	club_1	427	640	22750578	2583937	687	13703	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:7
+debug	cards_42	club_1	427	640	22750578	1673889	607	7607	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:8
+debug	cards_42	club_1	427	640	22750578	1687069	1425	9703	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:9
+debug	yodau_bug		640	640	2534	917	not_needed	1820	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:10
+debug	yodau_bug		640	640	2534	984	not_needed	2457	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:11
+debug	yodau_bug		640	640	2534	917	not_needed	2358	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:12
+debug	yodau_bug		640	640	2534	928	not_needed	2449	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:13
+debug	yodau_bug		640	640	2534	557	not_needed	1463	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:14
+debug	yodau_bug		640	640	2534	1020	not_needed	2503	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:15
+debug	yodau_bug		640	640	2534	966	not_needed	2327	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:16
+debug	yodau_bug		640	640	2534	558	not_needed	1517	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:17
+debug	yodau_bug		640	640	2534	964	not_needed	2493	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:18
+debug	inkscape_car		640	427	529200	34835	not_needed	144075	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:19
+debug	inkscape_car		640	427	529200	54964	not_needed	146738	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:20
+debug	inkscape_car		640	427	529200	62368	not_needed	129660	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:21
+debug	inkscape_car		640	427	529200	37113	not_needed	126442	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:22
+debug	inkscape_car		640	427	529200	62123	not_needed	139946	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:23
+debug	inkscape_car		640	427	529200	43942	not_needed	121019	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:24
+debug	inkscape_car		640	427	529200	44488	not_needed	120850	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:25
+debug	inkscape_car		640	427	529200	59618	not_needed	137768	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:26
+debug	inkscape_car		640	427	529200	59220	not_needed	148553	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:27
+debug	inkscape_filters		640	444	595508	204718	not_needed	253025	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:28
+debug	inkscape_filters		640	444	595508	149649	not_needed	171996	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:29
+debug	inkscape_filters		640	444	595508	103177	not_needed	144430	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:30
+debug	inkscape_filters		640	444	595508	246808	not_needed	284082	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:31
+debug	inkscape_filters		640	444	595508	199891	not_needed	344133	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:32
+debug	inkscape_filters		640	444	595508	96850	not_needed	167364	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:33
+debug	inkscape_filters		640	444	595508	111898	not_needed	152279	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:34
+debug	inkscape_filters		640	444	595508	164675	not_needed	134672	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:35
+debug	inkscape_filters		640	444	595508	107802	not_needed	227001	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:36
+release	cards_42	club_1	427	640	22750578	2481874	1233	13530	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:37
+release	cards_42	club_1	427	640	22750578	1639690	506	7746	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:38
+release	cards_42	club_1	427	640	22750578	1752579	536	7889	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:39
+release	cards_42	club_1	427	640	22750578	1710128	477	7478	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:40
+release	cards_42	club_1	427	640	22750578	1621072	505	10912	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:41
+release	cards_42	club_1	427	640	22750578	1668329	538	7568	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:42
+release	cards_42	club_1	427	640	22750578	1805534	1001	14536	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:43
+release	cards_42	club_1	427	640	22750578	1738160	506	7845	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:44
+release	cards_42	club_1	427	640	22750578	2707260	1265	14460	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	unrecorded	unrecorded	unrecorded	probe:45
+release	yodau_bug		640	640	2534	569	not_needed	1527	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:46
+release	yodau_bug		640	640	2534	1027	not_needed	2433	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:47
+release	yodau_bug		640	640	2534	944	not_needed	2416	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:48
+release	yodau_bug		640	640	2534	923	not_needed	2425	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:49
+release	yodau_bug		640	640	2534	538	not_needed	1466	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:50
+release	yodau_bug		640	640	2534	545	not_needed	2438	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:51
+release	yodau_bug		640	640	2534	876	not_needed	2351	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:52
+release	yodau_bug		640	640	2534	750	not_needed	1908	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:53
+release	yodau_bug		640	640	2534	845	not_needed	2301	1	cb56e7f0df0492d0116b9e68c2a70b56811ff78fbc6954ba6fd1f85d87a03b45	unrecorded	not_needed	unrecorded	probe:54
+release	inkscape_car		640	427	529200	58981	not_needed	132559	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:55
+release	inkscape_car		640	427	529200	35582	not_needed	120798	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:56
+release	inkscape_car		640	427	529200	45818	not_needed	128741	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:57
+release	inkscape_car		640	427	529200	37039	not_needed	127048	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:58
+release	inkscape_car		640	427	529200	39808	not_needed	113863	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:59
+release	inkscape_car		640	427	529200	33568	not_needed	125240	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:60
+release	inkscape_car		640	427	529200	57857	not_needed	122568	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:61
+release	inkscape_car		640	427	529200	39992	not_needed	129476	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:62
+release	inkscape_car		640	427	529200	36910	not_needed	110411	1	df5185cc6c56c0957437ddb9bb8c010b7ccd3c04d1296c770afc23d3dd63a969	unrecorded	not_needed	unrecorded	probe:63
+release	inkscape_filters		640	444	595508	122278	not_needed	158931	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:64
+release	inkscape_filters		640	444	595508	139668	not_needed	228020	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:65
+release	inkscape_filters		640	444	595508	99104	not_needed	133218	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:66
+release	inkscape_filters		640	444	595508	96763	not_needed	133903	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:67
+release	inkscape_filters		640	444	595508	100099	not_needed	134082	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:68
+release	inkscape_filters		640	444	595508	102991	not_needed	150050	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:69
+release	inkscape_filters		640	444	595508	135155	not_needed	183208	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:70
+release	inkscape_filters		640	444	595508	133456	not_needed	145560	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:71
+release	inkscape_filters		640	444	595508	110075	not_needed	177128	1	be2ab9f6b1157b3d1ff0fd942668a2dd1704f485ec07ad33a2253b56aeb66bbb	unrecorded	not_needed	unrecorded	probe:72
+debug	cards_0	club_1	102	160	945936	55667	71768	12581	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	2	3	cards:2:samples:0
+debug	cards_0	club_1	407	640	945936	55667	71768	7535	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	2	4	cards:2:samples:1
+debug	cards_0	club_5	102	160	945936	55667	268	1210	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	5	6	cards:2:samples:2
+debug	cards_0	club_5	407	640	945936	55667	268	4022	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	5	7	cards:2:samples:3
+debug	cards_0	king_club	102	160	945936	55667	1115	8607	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	8	9	cards:2:samples:4
+debug	cards_0	king_club	407	640	945936	55667	1115	138321	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	8	10	cards:2:samples:5
+debug	cards_0	heart_1	102	160	945936	55667	369	804	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	11	12	cards:2:samples:6
+debug	cards_0	heart_1	407	640	945936	55667	369	2851	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	11	13	cards:2:samples:7
+debug	cards_0	heart_5	102	160	945936	55667	259	932	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	14	15	cards:2:samples:8
+debug	cards_0	heart_5	407	640	945936	55667	259	4075	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	14	16	cards:2:samples:9
+debug	cards_0	king_heart	102	160	945936	55667	1591	12069	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	17	18	cards:2:samples:10
+debug	cards_0	king_heart	407	640	945936	55667	1591	122740	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	17	19	cards:2:samples:11
+debug	cards_0	club_1	102	160	945936	77034	71812	13256	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	3	4	cards:3:samples:0
+debug	cards_0	club_1	407	640	945936	77034	71812	92041	2	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	3	6	cards:3:samples:1
+debug	cards_0	club_5	102	160	945936	77034	101873	1315	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	8	9	cards:3:samples:2
+debug	cards_0	club_5	407	640	945936	77034	101873	83731	2	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	8	11	cards:3:samples:3
+debug	cards_0	king_heart	102	160	945936	77034	169799	11912	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	13	14	cards:3:samples:4
+debug	cards_0	king_heart	407	640	945936	77034	169799	180909	2	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	13	16	cards:3:samples:5
+debug	cards_42	club_1	107	160	22750578	1820085	495	3353	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	2	3	cards:10:samples:0
+debug	cards_42	club_1	427	640	22750578	1820085	495	6487	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	2	4	cards:10:samples:1
+debug	cards_42	club_5	107	160	22750578	1820085	394	2725	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	5	6	cards:10:samples:2
+debug	cards_42	club_5	427	640	22750578	1820085	394	5905	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	5	7	cards:10:samples:3
+debug	cards_42	king_club	107	160	22750578	1820085	2612	22897	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	8	9	cards:10:samples:4
+debug	cards_42	king_club	427	640	22750578	1820085	2612	38886	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	8	10	cards:10:samples:5
+debug	cards_42	heart_1	107	160	22750578	1820085	583	4122	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	11	12	cards:10:samples:6
+debug	cards_42	heart_1	427	640	22750578	1820085	583	7546	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	11	13	cards:10:samples:7
+debug	cards_42	heart_5	107	160	22750578	1820085	412	3474	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	14	15	cards:10:samples:8
+debug	cards_42	heart_5	427	640	22750578	1820085	412	7356	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	14	16	cards:10:samples:9
+debug	cards_42	king_heart	107	160	22750578	1820085	1950	19674	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	17	18	cards:10:samples:10
+debug	cards_42	king_heart	427	640	22750578	1820085	1950	32706	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	17	19	cards:10:samples:11
+debug	cards_42	club_1	107	160	22750578	1692750	1204694	3952	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	5	6	cards:11:samples:0
+debug	cards_42	club_1	427	640	22750578	1692750	1204694	11769	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	5	8	cards:11:samples:1
+debug	cards_42	club_5	107	160	22750578	1692750	1094459	968952	2	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	10	12	cards:11:samples:2
+debug	cards_42	club_5	427	640	22750578	1692750	1094459	9674	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	10	14	cards:11:samples:3
+debug	cards_42	king_heart	107	160	22750578	1692750	938739	983035	2	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	16	18	cards:11:samples:4
+debug	cards_42	king_heart	427	640	22750578	1692750	938739	33434	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	16	20	cards:11:samples:5
+release	cards_0	club_1	102	160	945936	73361	41571	10067	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	2	3	cards:18:samples:0
+release	cards_0	club_1	407	640	945936	73361	41571	10247	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	2	4	cards:18:samples:1
+release	cards_0	club_5	102	160	945936	73361	273	676	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	5	6	cards:18:samples:2
+release	cards_0	club_5	407	640	945936	73361	273	4011	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	5	7	cards:18:samples:3
+release	cards_0	king_club	102	160	945936	73361	1132	8808	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	8	9	cards:18:samples:4
+release	cards_0	king_club	407	640	945936	73361	1132	153324	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	8	10	cards:18:samples:5
+release	cards_0	heart_1	102	160	945936	73361	324	450	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	11	12	cards:18:samples:6
+release	cards_0	heart_1	407	640	945936	73361	324	1748	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	11	13	cards:18:samples:7
+release	cards_0	heart_5	102	160	945936	73361	174	542	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	14	15	cards:18:samples:8
+release	cards_0	heart_5	407	640	945936	73361	174	2420	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	14	16	cards:18:samples:9
+release	cards_0	king_heart	102	160	945936	73361	999	7017	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	17	18	cards:18:samples:10
+release	cards_0	king_heart	407	640	945936	73361	999	108431	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	1	17	19	cards:18:samples:11
+release	cards_0	club_1	102	160	945936	60950	39078	7339	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	3	4	cards:19:samples:0
+release	cards_0	club_1	407	640	945936	60950	39078	89597	2	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	3	6	cards:19:samples:1
+release	cards_0	club_5	102	160	945936	60950	89878	716	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	8	9	cards:19:samples:2
+release	cards_0	club_5	407	640	945936	60950	89878	85072	2	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	8	11	cards:19:samples:3
+release	cards_0	king_heart	102	160	945936	60950	107382	7080	1	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	13	14	cards:19:samples:4
+release	cards_0	king_heart	407	640	945936	60950	107382	195026	2	d2e325eb1233094af910468eca32ba2c44bd76a26f300db41fee6f6028bff760	2	13	16	cards:19:samples:5
+release	cards_42	club_1	107	160	22750578	1689760	505	3460	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	2	3	cards:26:samples:0
+release	cards_42	club_1	427	640	22750578	1689760	505	9596	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	2	4	cards:26:samples:1
+release	cards_42	club_5	107	160	22750578	1689760	711	5290	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	5	6	cards:26:samples:2
+release	cards_42	club_5	427	640	22750578	1689760	711	9462	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	5	7	cards:26:samples:3
+release	cards_42	king_club	107	160	22750578	1689760	5109	35696	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	8	9	cards:26:samples:4
+release	cards_42	king_club	427	640	22750578	1689760	5109	46540	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	8	10	cards:26:samples:5
+release	cards_42	heart_1	107	160	22750578	1689760	498	4034	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	11	12	cards:26:samples:6
+release	cards_42	heart_1	427	640	22750578	1689760	498	9169	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	11	13	cards:26:samples:7
+release	cards_42	heart_5	107	160	22750578	1689760	380	3524	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	14	15	cards:26:samples:8
+release	cards_42	heart_5	427	640	22750578	1689760	380	8749	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	14	16	cards:26:samples:9
+release	cards_42	king_heart	107	160	22750578	1689760	2159	21480	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	17	18	cards:26:samples:10
+release	cards_42	king_heart	427	640	22750578	1689760	2159	44203	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	1	17	19	cards:26:samples:11
+release	cards_42	club_1	107	160	22750578	1708268	1126329	7278	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	5	6	cards:27:samples:0
+release	cards_42	club_1	427	640	22750578	1708268	1126329	11433	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	5	8	cards:27:samples:1
+release	cards_42	club_5	107	160	22750578	1708268	940935	1460411	2	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	10	12	cards:27:samples:2
+release	cards_42	club_5	427	640	22750578	1708268	940935	5629	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	10	14	cards:27:samples:3
+release	cards_42	king_heart	107	160	22750578	1708268	947990	992718	2	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	16	18	cards:27:samples:4
+release	cards_42	king_heart	427	640	22750578	1708268	947990	43498	1	a2e2643aeef165af31020b4ad24f49c9ce427d3c2d4e3eea47cf4b538ced7655	2	16	20	cards:27:samples:5

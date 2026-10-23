@@ -1,6 +1,8 @@
 #ifndef RASTERFLOW_QT_IMAGE_SERVICE_HPP
 #define RASTERFLOW_QT_IMAGE_SERVICE_HPP
 
+#include "rasterflow/operation_cost.hpp"
+#include "rasterflow/profiling.hpp"
 #include "rasterflow/scheduler.hpp"
 #include "rasterflow/scheduler_trace.hpp"
 
@@ -15,6 +17,10 @@
 
 #include <memory>
 #include <vector>
+
+namespace rasterflow::detail {
+struct image_service_access;
+}
 
 namespace rasterflow::qt {
 struct source_snapshot;
@@ -105,7 +111,165 @@ struct image_status {
     QString reason;
 };
 
+enum class cached_image_state { unavailable, target_ready, usable_fallback };
+
+struct cached_image_result {
+    cached_image_state state { cached_image_state::unavailable };
+    QImage image;
+    resource_id resource;
+    pixel_size requested_size;
+    std::optional<pixel_size> minimum_size {};
+    // Resident master geometry, even if it fails the supplied minimum.
+    std::optional<pixel_size> actual_size {};
+    // Current intent in this consumer/service lifetime, not a freshness epoch.
+    std::optional<std::uint64_t> revision {};
+};
+
+enum class work_state {
+    unknown,
+    not_needed,
+    complete,
+    pending,
+    in_flight,
+    blocked,
+    satisfied_from_cache,
+    failed,
+    unavailable
+};
+
+enum class work_wait {
+    unknown,
+    not_needed,
+    source_preparation,
+    element_inspection,
+    resource_capacity,
+    worker_capacity,
+    cancellation_acknowledgement,
+    preceding_raster
+};
+
+// Historical accepted work only, conditional on the recorded context and Qt
+// options recurring. Always observed, conditional and UNCALIBRATED; never a
+// duration remaining, an execution-context guarantee or a finish estimate.
+struct conditional_cost_observation {
+    operation_cost observed;
+};
+
+struct operation_work {
+    work_state state { work_state::not_needed };
+    work_wait wait { work_wait::not_needed };
+    admission_constraint constraint { admission_constraint::none };
+    // Unknown until an executor acknowledgement; metadata readiness is not
+    // worker affinity. Complete/cache/terminal stages need no further load.
+    work_state context_loading { work_state::not_needed };
+    // A serving job has been admitted, not necessarily started on a worker.
+    // Obsolete/insufficient-size blocking jobs are not exposed as serving jobs.
+    std::optional<render_job> in_flight {};
+    // Only cache coverage or a serving admission establishes actual geometry.
+    std::optional<pixel_size> actual_size {};
+    std::optional<conditional_cost_observation> observation {};
+};
+
+struct request_work {
+    resource_id resource;
+    pixel_size requested_size;
+    // A value snapshot of this consumer's current intent. No retained source,
+    // QImage, callback, history or authority over later revisions.
+    std::optional<std::uint64_t> revision {};
+    image_status status {};
+    operation_work preparation {};
+    operation_work inspection {};
+    operation_work raster {};
+};
+
 class image_service;
+
+// Explicit representative points; physical sizes include DPR. Ordinary master
+// headroom/cache coverage still applies: actual size is reported separately.
+struct profile_target {
+    QString element_id;
+    QSize physical_size;
+    QRectF viewport {};
+    bool operator==(const profile_target&) const = default;
+};
+
+struct profile_plan {
+    std::vector<profile_target> targets;
+    profiling_limits limits;
+};
+enum class profile_state {
+    running,
+    complete,
+    admission_window_exhausted,
+    worker_budget_exhausted,
+    unknown_worker_cost,
+    canceled,
+    service_retired
+};
+enum class profile_point_state {
+    unattempted,
+    pending,
+    rendered,
+    reused,
+    missing,
+    failed,
+    incomplete
+};
+
+struct profile_point {
+    profile_target target;
+    profile_point_state state { profile_point_state::unattempted };
+    QSize actual_size {};
+    image_status waiting {};
+    std::optional<operation_cost_record> inspection {};
+    std::optional<operation_cost_record> raster {};
+    bool inspection_reused {};
+    bool raster_reused {};
+    QString error {};
+};
+
+struct profile_result {
+    std::string source_id;
+    profile_state state { profile_state::running };
+    bool settled {};
+    std::int64_t elapsed_us {};
+    std::optional<std::int64_t> admission_closed_after_us {};
+    std::uint64_t charged_worker_us {};
+    std::uint64_t shared_worker_us {};
+    std::uint64_t unknown_worker_operations {};
+    std::size_t in_flight_operations {};
+    std::optional<operation_cost_record> preparation {};
+    bool preparation_reused {};
+    std::vector<profile_point> points;
+};
+
+// In-memory, owner-thread observations only. One active point per profile;
+// jobs/dependencies use ordinary speculative consumers and caches. Cancellation
+// closes admission immediately, but finished waits for owned in-flight work to
+// acknowledge completion. Results retain no source bytes or images after stop.
+class source_profile final : public QObject {
+    Q_OBJECT
+public:
+    ~source_profile() override;
+    void cancel();
+    [[nodiscard]] profile_result result() const;
+signals:
+    void progress_changed();
+    void finished();
+
+private:
+    class implementation;
+    std::unique_ptr<implementation> implementation_;
+    QPointer<image_service> service_;
+    consumer_handle handle_ {};
+    source_profile(
+        image_service* service, source_handle source, profile_plan plan,
+        QObject* owner
+    );
+    void schedule_notification();
+    void notify();
+    friend class image_service;
+};
 
 // QObject ownership controls the subscription, independently of source
 // identity. Every method, including destruction, belongs to the service's owner
@@ -122,9 +286,17 @@ public:
         std::vector<metadata_request> inspections = {}, bool retry_failed = true
     );
     [[nodiscard]] QImage image_for(const image_request& request) const;
-    [[nodiscard]] image_status status_for(const image_request& request) const;
-    [[nodiscard]] image_status status_for(const metadata_request& request
+    // Read existing pixels only. No minimum means strict target coverage;
+    // an explicit positive physical-pixel floor permits a smaller master.
+    // Both dimensions must strictly exceed the floor, as with image_for.
+    [[nodiscard]] cached_image_result cached_image_for(
+        const image_request& request, std::optional<QSize> minimum_size = {}
     ) const;
+    [[nodiscard]] image_status status_for(const image_request& request) const;
+    [[nodiscard]] request_work
+    remaining_for(const image_request& request) const;
+    [[nodiscard]] image_status
+    status_for(const metadata_request& request) const;
     [[nodiscard]] bool is_pending() const;
     [[nodiscard]] bool is_pending_required() const;
 
@@ -157,6 +329,11 @@ struct service_observations {
     std::size_t failed_inspections {};
     std::uint64_t element_inspection_us {};
     std::uint64_t catalog_inspection_us {};
+    std::size_t operation_cost_records {};
+    std::uint64_t observed_operations {};
+    std::uint64_t canceled_operations {};
+    std::uint64_t renderer_context_hits {};
+    std::uint64_t renderer_context_misses {};
 };
 
 class image_service final : public QObject {
@@ -171,16 +348,35 @@ public:
     // Reusing a live label for different bytes is rejected. Retired labels may
     // be reused; content-only registration retains no alias history.
     // Equal bytes share a source with or without client labels.
-    [[nodiscard]] source_handle
-    register_source(const QByteArray& bytes, const QString& identity = {});
+    // Default registration explicitly requires readiness until completion or
+    // source retirement. Deferred registration schedules nothing by itself;
+    // consumer image/metadata requests own its preparation. A metadata request
+    // with prepare_source and an empty element requests readiness only.
+    // Registering equal bytes as required promotes a deferred source; deferred
+    // registration never withdraws another registration's readiness request.
+    [[nodiscard]] source_handle register_source(
+        const QByteArray& bytes, const QString& identity = {},
+        preparation_intent intent = preparation_intent::required
+    );
     // Prepared content can cross threads and services. Metadata and consumer
     // acceptance remain local to each service; no caller-supplied hash is
     // trusted.
     [[nodiscard]] source_handle register_source(
-        const source_content& prepared, const QString& identity = {}
+        const source_content& prepared, const QString& identity = {},
+        preparation_intent intent = preparation_intent::required
     );
     [[nodiscard]] image_consumer* create_consumer(QObject* owner);
+    // Never implicit. Use deferred registration for profile-only cold work;
+    // existing required registration/consumers retain their independent intent.
+    [[nodiscard]] source_profile*
+    start_profile(source_handle source, profile_plan plan, QObject* owner);
     [[nodiscard]] service_observations observations() const;
+    // Latest per-live-operation evidence; no retained event/size history.
+    // Reading never schedules work. Estimates are advisory and uncalibrated.
+    [[nodiscard]] std::optional<operation_cost_record> operation_cost_for(
+        job_operation operation, const resource_id& resource
+    ) const;
+    [[nodiscard]] std::vector<operation_cost_record> operation_costs() const;
     // Deadlines use this service-local monotonic microsecond clock.
     [[nodiscard]] std::int64_t now_us() const;
     void set_limits(scheduler_limits limits);
@@ -203,10 +399,16 @@ private:
     );
     void retire_consumer(consumer_handle handle);
     [[nodiscard]] QImage image_for(const image_request& request) const;
+    [[nodiscard]] cached_image_result cached_image_for(
+        consumer_handle handle, const image_request& request,
+        std::optional<QSize> minimum_size
+    ) const;
     [[nodiscard]] const image_request*
     current_request(consumer_handle handle, const image_request&) const;
     [[nodiscard]] image_status
     status_for(consumer_handle handle, const image_request&) const;
+    [[nodiscard]] request_work
+    remaining_for(consumer_handle handle, const image_request&) const;
     [[nodiscard]] image_status
     status_for(consumer_handle handle, const metadata_request&) const;
     [[nodiscard]] image_status metadata_status(const metadata_request&) const;
@@ -215,7 +417,17 @@ private:
     void schedule_pump();
     void pump();
     void update_consumer(consumer_handle handle, bool retry_failed = false);
+    void update_profiles();
+    void expire_profiles(std::int64_t now_us);
+    void stop_profile(source_profile* profile, profile_state reason);
+    void retire_profile(consumer_handle handle);
+    void track_profile_owners(std::optional<render_job_id> admitted = {});
+    void observe_profile_job(
+        render_job_id job, const operation_cost_record& cost, bool accepted
+    );
+    friend struct rasterflow::detail::image_service_access;
     friend class image_consumer;
+    friend class source_profile;
 };
 }
 #endif

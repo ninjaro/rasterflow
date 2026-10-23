@@ -11,6 +11,9 @@
 #include <vector>
 
 namespace rasterflow {
+namespace detail {
+    struct scheduler_access;
+}
 
 struct pixel_size {
     int width {};
@@ -42,6 +45,10 @@ enum class job_operation {
     enumerate_elements,
     rasterize
 };
+// Required registration is an explicit readiness request until completion or
+// forget_source. Deferred registration only declares immutable source storage;
+// live image/inspection/readiness demands determine whether preparation runs.
+enum class preparation_intent { required, deferred };
 enum class admission_constraint { none, in_flight_budget, resident_budget };
 
 struct image_demand {
@@ -55,7 +62,8 @@ struct image_demand {
     std::optional<std::int64_t> expected_use_us {};
 };
 
-// Geometry/catalog work has no pixel demand or residency. Equivalent queries
+// Source readiness (prepare_source, empty element), geometry and catalog work
+// have no pixel demand or residency. Equivalent queries
 // share work across consumers; render_options must be empty.
 struct inspection_demand {
     resource_id resource;
@@ -73,6 +81,9 @@ struct render_job {
     std::int64_t queued_at_us {};
     std::uint64_t reserved_bytes {};
     job_operation operation { job_operation::rasterize };
+    // Observation only: never used for scheduling rank or admission.
+    std::optional<std::int64_t> dependency_ready_us {};
+    std::int64_t admitted_at_us {};
     bool operator==(const render_job&) const = default;
 };
 
@@ -105,7 +116,8 @@ public:
     explicit scheduler(scheduler_limits limits = {});
     [[nodiscard]] consumer_handle create_consumer();
     void prepare_source(
-        std::string source_id, std::uint64_t working_bytes, std::int64_t now_us
+        std::string source_id, std::uint64_t working_bytes, std::int64_t now_us,
+        preparation_intent intent = preparation_intent::required
     );
     void forget_source(const std::string& source_id);
     void replace_desired(
@@ -138,6 +150,50 @@ public:
     void set_limits(scheduler_limits limits, std::int64_t now_us);
 
 private:
+    // Internal intent identity is independent of temporary dependency jobs.
+    struct obligation_target {
+        resource_id resource;
+        job_operation operation { job_operation::rasterize };
+        pixel_size physical_size {};
+        auto operator<=>(const obligation_target&) const = default;
+    };
+
+    struct obligation_intent {
+        obligation_target target;
+        // An image may need geometry before its normalized raster demand
+        // exists.
+        job_operation dependency { job_operation::rasterize };
+        bool operator==(const obligation_intent&) const = default;
+    };
+
+    struct required_obligation {
+        std::uint64_t ticket {};
+        consumer_handle
+            owner {}; // zero denotes explicit registration readiness
+        obligation_target target;
+        resource_id dependency;
+        // Empty only during the metadata-to-image handoff, not runnable work.
+        std::optional<job_operation> frontier {};
+        // Admission-order observations only; never inputs to rank/admission.
+        std::uint64_t required_bypasses {};
+        std::uint64_t speculative_interference {};
+        void record_interference(bool required);
+        bool operator==(const required_obligation&) const = default;
+    };
+
+    using obligation_key = std::pair<consumer_handle, obligation_target>;
+    std::uint64_t next_ticket_ { 1 };
+    std::map<obligation_key, required_obligation> obligations_;
+    // Only adapters with logical intent spanning multiple policy requests use
+    // this override. Direct Core callers derive intent from ordinary demands.
+    std::map<consumer_handle, std::vector<obligation_intent>>
+        obligation_intents_;
+    void replace_obligations(
+        consumer_handle consumer, std::vector<obligation_intent> desired
+    );
+    void reconcile_obligations();
+    friend struct detail::scheduler_access;
+
     struct resource_state {
         std::optional<pixel_size> ready;
         std::optional<render_job> running;
@@ -148,6 +204,7 @@ private:
         bool cancel_requested {};
         bool failed {};
         admission_constraint blocked { admission_constraint::none };
+        std::optional<std::int64_t> dependency_ready_us {};
     };
 
     scheduler_limits limits_;
@@ -169,6 +226,8 @@ private:
         admission_constraint blocked { admission_constraint::none };
         bool cancel_requested {};
         std::int64_t estimated_us { 1000 };
+        std::optional<std::int64_t> dependency_ready_us {};
+        bool registration_required {};
     };
 
     using inspection_key = std::pair<job_operation, resource_id>;
@@ -181,6 +240,8 @@ private:
     demand_for(const resource_id&) const;
     [[nodiscard]] std::vector<inspection_demand>
     inspections_for(const inspection_key&) const;
+    [[nodiscard]] std::vector<inspection_demand>
+    preparation_for(const std::string& source_id) const;
     [[nodiscard]] static pixel_size
     target_for(const std::vector<image_demand>&);
     void reconcile(std::int64_t now_us);

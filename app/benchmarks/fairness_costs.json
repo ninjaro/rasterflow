@@ -1,0 +1,27 @@
+{
+  "inputs": [
+    {
+      "label": "probe",
+      "measurements": ".ecosystem/agents/operation-cost/20261021T174822Z/cost-probe/measurements.jsonl",
+      "sha256": "aa045582a8c6afe5ac508658817f198a6f1f1d5328c894a1631fce9ccefdaa33",
+      "corpus": ".ecosystem/agents/operation-cost/20261021T174822Z/instrumented/corpus.json",
+      "corpus_sha256": "3578942a1d3924099c230f331d289b04570fd90d2737aa3e2e8674a8e4f50d04"
+    },
+    {
+      "label": "cards",
+      "measurements": ".ecosystem/agents/remaining-work/task15/real-checks/measurements.jsonl",
+      "sha256": "46c8da70d11daa6d26ec8e0e68f3d0956b82b6835e835792bc82fe9ef1a409f3",
+      "corpus": ".ecosystem/agents/remaining-work/task15/real-checks/corpus.json",
+      "corpus_sha256": "5c8a339996b7a698af7e6d75633ee30f67a48e18557cd76b708cb185e7aadf2a"
+    }
+  ],
+  "records": 144,
+  "tsv_sha256": "023cef2151deb8a7774ec5d80f96998f63d4d818ceea0acd8cd404d47e8add46",
+  "duration": "worker elapsed wall microseconds; includes load, never add sub-stages again",
+  "render_configuration": [
+    "QtSvg/6.11.2;DisableAnimations;ARGB32_Premultiplied;Antialiasing"
+  ],
+  "renderer_options": [
+    240
+  ]
+}

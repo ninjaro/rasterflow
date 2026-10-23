@@ -1,0 +1,39 @@
+{
+  "elements": [
+    "club_1",
+    "club_5",
+    "king_club",
+    "heart_1",
+    "heart_5",
+    "king_heart"
+  ],
+  "training_elements": [
+    "club_1",
+    "king_club",
+    "heart_1",
+    "king_heart"
+  ],
+  "mixed_elements": [
+    "club_1",
+    "club_5",
+    "king_heart"
+  ],
+  "edges": [
+    128,
+    512
+  ],
+  "training_edges": [
+    128,
+    512
+  ],
+  "mixed_edges": [
+    128,
+    512
+  ],
+  "workers": 2,
+  "batches": 1,
+  "background_edge": 512,
+  "window_us": 15000000,
+  "worker_us": 15000000,
+  "capture_remaining_work": true
+}

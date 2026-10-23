@@ -28,6 +28,10 @@ namespace {
             bytes = add_bytes(bytes, sizeof(Item));
             if constexpr (std::is_same_v<Item, resource_id>)
                 bytes = add_bytes(bytes, resource_bytes(item));
+            else if constexpr (
+                std::is_same_v<Item, detail::scheduler_access::intent>
+            )
+                bytes = add_bytes(bytes, resource_bytes(item.target.resource));
             else if constexpr (!std::is_integral_v<Item>)
                 bytes = add_bytes(bytes, resource_bytes(item.resource));
         }
@@ -89,7 +93,7 @@ namespace {
                 break;
             case trace_operation::prepare_source:
                 policy.prepare_source(
-                    input.source_id, input.bytes, input.now_us
+                    input.source_id, input.bytes, input.now_us, input.intent
                 );
                 break;
             case trace_operation::forget_source:
@@ -105,6 +109,11 @@ namespace {
                 policy.replace_inspections(
                     input.consumer, input.inspections, input.now_us,
                     input.retry_failed
+                );
+                break;
+            case trace_operation::replace_obligations:
+                detail::scheduler_access::replace_obligations(
+                    policy, input.consumer, input.obligations
                 );
                 break;
             case trace_operation::retire_consumer:
@@ -135,6 +144,7 @@ namespace {
         }
         result.state = policy.observations();
         result.canceled = policy.canceled_jobs();
+        result.obligations = detail::scheduler_access::obligations(policy);
         return result;
     }
 }
@@ -197,6 +207,13 @@ public:
             next.event.output.state = policy.observations();
             const auto bound = next.event.output.state.running_jobs;
             auto bytes = add_bytes(next.bytes, result_bytes(result));
+            bytes = add_bytes(
+                bytes, detail::scheduler_access::payload_bytes(policy)
+            );
+            if (bytes > limits.maximum_payload_bytes) {
+                ++dropped;
+                return;
+            }
             // Bound diagnostic copying before constructing a cancellation list.
             if (bound > limits.maximum_payload_bytes / sizeof(render_job_id)
                 || add_bytes(bytes, bound * sizeof(render_job_id))
@@ -206,12 +223,14 @@ public:
             }
             store_result(next.event.output, result);
             next.event.output.canceled = policy.canceled_jobs();
+            next.event.output.obligations
+                = detail::scheduler_access::obligations(policy);
             bytes = add_bytes(bytes, vector_bytes(next.event.output.canceled));
             next.bytes = bytes;
-            while (!entries.empty()
-                   && (entries.size() >= limits.maximum_events
-                       || payload_bytes > limits.maximum_payload_bytes - bytes)
-            ) {
+            while (
+                !entries.empty()
+                && (entries.size() >= limits.maximum_events
+                    || payload_bytes > limits.maximum_payload_bytes - bytes)) {
                 payload_bytes -= entries.front().bytes;
                 entries.pop_front();
                 ++dropped;
@@ -311,7 +330,8 @@ consumer_handle recording_scheduler::create_consumer() {
 }
 
 void recording_scheduler::prepare_source(
-    std::string source_id, std::uint64_t working_bytes, std::int64_t now_us
+    std::string source_id, std::uint64_t working_bytes, std::int64_t now_us,
+    preparation_intent intent
 ) {
     record(
         source_id.size(),
@@ -319,12 +339,13 @@ void recording_scheduler::prepare_source(
             trace_input input { trace_operation::prepare_source };
             input.source_id = source_id;
             input.bytes = working_bytes;
+            input.intent = intent;
             input.now_us = now_us;
             return input;
         },
         [&] {
             scheduler::prepare_source(
-                std::move(source_id), working_bytes, now_us
+                std::move(source_id), working_bytes, now_us, intent
             );
         }
     );
@@ -381,6 +402,26 @@ void recording_scheduler::replace_inspections(
         [&] {
             scheduler::replace_inspections(
                 consumer, std::move(desired), now_us, retry_failed
+            );
+        }
+    );
+}
+
+void recording_scheduler::replace_obligations(
+    consumer_handle consumer,
+    std::vector<detail::scheduler_access::intent> desired
+) {
+    record(
+        recording_ ? vector_bytes(desired) : 0,
+        [&] {
+            trace_input input { trace_operation::replace_obligations };
+            input.consumer = consumer;
+            input.obligations = desired;
+            return input;
+        },
+        [&] {
+            detail::scheduler_access::replace_obligations(
+                static_cast<scheduler&>(*this), consumer, std::move(desired)
             );
         }
     );
@@ -472,4 +513,21 @@ admission_constraint recording_scheduler::constraint_for(
         [&] { return scheduler::constraint_for(id, operation); }
     );
 }
+}
+
+namespace rasterflow {
+void detail::scheduler_access::replace_obligations(
+    diagnostics::recording_scheduler& policy, consumer_handle owner,
+    std::vector<intent> desired
+) {
+    policy.replace_obligations(owner, std::move(desired));
+}
+
+std::vector<detail::scheduler_access::obligation>
+detail::scheduler_access::obligations(
+    const diagnostics::recording_scheduler& policy
+) {
+    return obligations(static_cast<const scheduler&>(policy));
+}
+
 }

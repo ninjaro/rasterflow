@@ -1,7 +1,7 @@
 #ifndef RASTERFLOW_SCHEDULER_TRACE_HPP
 #define RASTERFLOW_SCHEDULER_TRACE_HPP
 
-#include "rasterflow/scheduler.hpp"
+#include "rasterflow/detail/obligations.hpp"
 
 #include <memory>
 
@@ -18,7 +18,8 @@ enum class trace_operation {
     complete,
     take_evictions,
     set_limits,
-    constraint
+    constraint,
+    replace_obligations
 };
 
 // Current native diagnostic values, not a persisted product format. Records
@@ -39,6 +40,8 @@ struct trace_input {
     std::uint64_t bytes {};
     bool success {};
     bool retry_failed { true };
+    preparation_intent intent { preparation_intent::required };
+    std::vector<detail::scheduler_access::intent> obligations {};
 };
 
 struct trace_output {
@@ -50,6 +53,7 @@ struct trace_output {
     std::string error;
     scheduler_observations state;
     std::vector<render_job_id> canceled;
+    std::vector<detail::scheduler_access::obligation> obligations;
     bool operator==(const trace_output&) const = default;
 };
 
@@ -94,7 +98,8 @@ public:
 
     [[nodiscard]] consumer_handle create_consumer();
     void prepare_source(
-        std::string source_id, std::uint64_t working_bytes, std::int64_t now_us
+        std::string source_id, std::uint64_t working_bytes, std::int64_t now_us,
+        preparation_intent intent = preparation_intent::required
     );
     void forget_source(const std::string& source_id);
     void replace_desired(
@@ -122,6 +127,11 @@ public:
     using scheduler::ready_size;
 
 private:
+    friend struct detail::scheduler_access;
+    void replace_obligations(
+        consumer_handle consumer,
+        std::vector<detail::scheduler_access::intent> desired
+    );
     class recording;
     scheduler_limits initial_limits_;
     mutable bool used_ {};

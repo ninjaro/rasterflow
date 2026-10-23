@@ -9,6 +9,18 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if (CMAKE_CXX_STANDARD EQUAL 26 AND CMAKE_VERSION VERSION_LESS 3.25)
+    message(FATAL_ERROR "Ecosystem experimental C++26 requires CMake 3.25 or newer.")
+endif ()
+if (NOT "cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+    message(FATAL_ERROR "Ecosystem requires C++20; ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} does not advertise it. Select a supported compiler or change manifest.cpp_standard after checking project requirements.")
+endif ()
+if (CMAKE_CXX_STANDARD EQUAL 26)
+    message(WARNING "Ecosystem: C++26 is experimental; compiler and standard-library feature support must be verified by the project.")
+endif ()
+set(ECOSYSTEM_RESOLVED_CXX_STANDARD ${CMAKE_CXX_STANDARD} CACHE INTERNAL "Resolved C++ standard" FORCE)
+set(ECOSYSTEM_RESOLVED_CXX_COMPILER "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}" CACHE INTERNAL "Resolved C++ compiler" FORCE)
+
 include(GNUInstallDirs)
 
 if (NOT CMAKE_BUILD_TYPE)
@@ -361,14 +373,23 @@ endfunction()
 
 
 set(RASTERFLOW_CORE_CORE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/detail/obligations.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/operation_cost.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/profiling.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler_trace.hpp
 )
 set(RASTERFLOW_CORE_CORE_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/obligations.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/operation_cost.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/profiling.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler_trace.cpp
 )
 set(RASTERFLOW_CORE_CORE_RUNTIME_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/obligations.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/operation_cost.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/src/profiling.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler_trace.cpp
 )
@@ -443,6 +464,12 @@ install(TARGETS core__core EXPORT rasterflowTargets
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
+
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/detail/obligations.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow/detail")
+
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/operation_cost.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
+
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/profiling.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 

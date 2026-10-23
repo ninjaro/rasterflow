@@ -1,4 +1,5 @@
 #include "rasterflow/scheduler.hpp"
+#include "rasterflow/detail/obligations.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -61,21 +62,30 @@ consumer_handle scheduler::create_consumer() {
 }
 
 void scheduler::prepare_source(
-    std::string source_id, std::uint64_t working_bytes, std::int64_t now_us
+    std::string source_id, std::uint64_t working_bytes, std::int64_t now_us,
+    preparation_intent intent
 ) {
     if (source_id.empty()) {
         throw std::invalid_argument("missing source identity");
     }
-    auto& source = sources_[std::move(source_id)];
-    if (!source.running) {
-        source = { working_bytes, now_us, std::nullopt, false, false };
-    }
+    const auto [entry, inserted] = sources_.try_emplace(std::move(source_id));
+    auto& source = entry->second;
+    if (!inserted && source.working_bytes != working_bytes)
+        throw std::invalid_argument(
+            "source identity reused for different storage"
+        );
+    source.working_bytes = working_bytes;
+    source.registration_required = source.registration_required
+        || intent == preparation_intent::required;
+    clear_constraints();
+    reconcile(now_us);
 }
 
 void scheduler::forget_source(const std::string& source_id) {
     const auto source = sources_.find(source_id);
     if (source != sources_.end() && !source->second.running) {
         sources_.erase(source);
+        reconcile_obligations();
     }
 }
 
@@ -103,7 +113,8 @@ void scheduler::replace_desired(
         }
         for (const auto& old : demand_for(item.resource)) {
             if (old.height_width_ratio != item.height_width_ratio) {
-                throw std::invalid_argument("inconsistent resource aspect ratio"
+                throw std::invalid_argument(
+                    "inconsistent resource aspect ratio"
                 );
             }
         }
@@ -129,13 +140,21 @@ void scheduler::replace_inspections(
         if (item.resource.source_id.empty()
             || !item.resource.render_options.empty()
             || (item.operation != job_operation::inspect_element
-                && item.operation != job_operation::enumerate_elements)
-            || (item.operation == job_operation::enumerate_elements
+                && item.operation != job_operation::enumerate_elements
+                && item.operation != job_operation::prepare_source)
+            || (item.operation != job_operation::inspect_element
                 && !item.resource.element_id.empty()))
             throw std::invalid_argument("invalid metadata inspection");
+        if (item.operation == job_operation::prepare_source
+            && !sources_.contains(item.resource.source_id))
+            throw std::invalid_argument(
+                "readiness requires a registered source"
+            );
     }
     clear_constraints();
     for (const auto& item : desired) {
+        if (item.operation == job_operation::prepare_source)
+            continue;
         auto& state = inspection_states_[{ item.operation, item.resource }];
         if (retry_failed)
             state.failed = false;
@@ -147,6 +166,7 @@ void scheduler::replace_inspections(
 void scheduler::retire_consumer(consumer_handle consumer, std::int64_t now_us) {
     consumers_.erase(consumer);
     inspections_.erase(consumer);
+    obligation_intents_.erase(consumer);
     clear_constraints();
     reconcile(now_us);
 }
@@ -176,6 +196,35 @@ scheduler::inspections_for(const inspection_key& key) const {
     return result;
 }
 
+std::vector<inspection_demand>
+scheduler::preparation_for(const std::string& source_id) const {
+    std::vector<inspection_demand> result;
+    if (sources_.at(source_id).registration_required)
+        result.push_back(
+            { { source_id, {}, {} }, job_operation::prepare_source }
+        );
+    for (const auto& [consumer, desired] : consumers_) {
+        static_cast<void>(consumer);
+        for (const auto& item : desired)
+            if (item.resource.source_id == source_id)
+                result.push_back(
+                    { { source_id, {}, {} },
+                      job_operation::prepare_source,
+                      item.required,
+                      item.priority,
+                      item.deadline_us,
+                      item.expected_use_us }
+                );
+    }
+    for (const auto& [consumer, desired] : inspections_) {
+        static_cast<void>(consumer);
+        for (const auto& item : desired)
+            if (item.resource.source_id == source_id)
+                result.push_back(item);
+    }
+    return result;
+}
+
 pixel_size scheduler::target_for(const std::vector<image_demand>& demand) {
     pixel_size result;
     for (const auto& item : demand) {
@@ -190,6 +239,19 @@ pixel_size scheduler::target_for(const std::vector<image_demand>& demand) {
 }
 
 void scheduler::reconcile(std::int64_t now_us) {
+    for (auto& [id, source] : sources_) {
+        if (source.finished)
+            continue;
+        if (preparation_for(id).empty()) {
+            if (source.running)
+                source.cancel_requested = true;
+            source.queued_us = 0;
+        } else if (
+            !source.running && !source.finished && source.queued_us == 0
+        ) {
+            source.queued_us = now_us;
+        }
+    }
     for (auto& [id, state] : resources_) {
         const auto demand = demand_for(id);
         if (demand.empty()) {
@@ -219,18 +281,35 @@ void scheduler::reconcile(std::int64_t now_us) {
                 state.queued_us = 0;
             }
         }
+        const auto source = sources_.find(id.source_id);
+        if (state.queued_us == 0
+            || (source != sources_.end()
+                && (!source->second.finished || source->second.failed)))
+            state.dependency_ready_us.reset();
+        else if (!state.dependency_ready_us)
+            state.dependency_ready_us = now_us;
     }
     for (auto& [key, state] : inspection_states_) {
         if (inspections_for(key).empty()) {
             state.cancel_requested = state.running.has_value();
             state.queued_us = 0;
-        } else if (!state.running && !state.finished && !state.failed
-                   && state.queued_us == 0) {
+        } else if (
+            !state.running && !state.finished && !state.failed
+            && state.queued_us == 0
+        ) {
             state.queued_us = now_us;
         }
+        const auto source = sources_.find(key.second.source_id);
+        if (state.queued_us == 0
+            || (source != sources_.end()
+                && (!source->second.finished || source->second.failed)))
+            state.dependency_ready_us.reset();
+        else if (!state.dependency_ready_us)
+            state.dependency_ready_us = now_us;
     }
     trim();
     reclaim_unused_resources();
+    reconcile_obligations();
 }
 
 std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
@@ -246,8 +325,9 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
         std::int64_t queued_us {};
         job_operation operation { job_operation::rasterize };
         pixel_size target {};
-        std::int64_t expected_start { std::numeric_limits<std::int64_t>::max(
-        ) };
+        std::int64_t expected_start {
+            std::numeric_limits<std::int64_t>::max()
+        };
     };
 
     std::vector<candidate> candidates;
@@ -327,18 +407,39 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
         }
         candidates.push_back(std::move(next));
     }
-    // Source work and independent rasters compete in one ordering. Preparation
-    // has normal importance until the caller supplies more specific intent;
-    // it is not admitted ahead of every urgent, already-renderable image.
+    // Preparation inherits only the live owners in its effective work class.
+    // Speculation cannot lend urgency to a shared required dependency.
     for (const auto& [id, source] : sources_) {
-        if (!source.finished && !source.running)
-            candidates.push_back({ { id, {}, {} },
-                                   false,
-                                   0,
-                                   std::numeric_limits<std::int64_t>::max(),
-                                   1,
-                                   source.queued_us,
-                                   job_operation::prepare_source });
+        if (source.finished || source.running)
+            continue;
+        auto wanted = preparation_for(id);
+        if (wanted.empty())
+            continue;
+        const bool required = std::ranges::any_of(wanted, [](const auto& item) {
+            return item.required;
+        });
+        std::erase_if(wanted, [required](const auto& item) {
+            return required && !item.required;
+        });
+        candidate next { { id, {}, {} },
+                         !required,
+                         std::numeric_limits<int>::min(),
+                         std::numeric_limits<std::int64_t>::max(),
+                         wanted.size(),
+                         source.queued_us,
+                         job_operation::prepare_source };
+        // Preparation has no calibrated completion predictor yet. Propagate
+        // absolute hints without subtracting an invented duration.
+        for (const auto& item : wanted) {
+            next.priority = std::max(next.priority, item.priority);
+            if (item.deadline_us)
+                next.latest_start
+                    = std::min(next.latest_start, *item.deadline_us);
+            if (item.expected_use_us)
+                next.expected_start
+                    = std::min(next.expected_start, *item.expected_use_us);
+        }
+        candidates.push_back(std::move(next));
     }
     for (const auto& [key, state] : inspection_states_) {
         if (state.running || state.finished || state.failed)
@@ -393,6 +494,69 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
             );
     });
     auto observed = observations();
+    // Only current required candidates are accounting frontiers. Keep ones
+    // blocked by occupied capacity; exclude operations that cannot fit alone.
+    // Required pixels have a soft resident budget, not another hard limit.
+    // Candidates stay immutable below. Borrow their IDs so accounting lookups
+    // do not allocate/copy source strings for each live obligation.
+    using accounting_key = std::pair<job_operation, const resource_id*>;
+    const auto compare
+        = [](const accounting_key& left, const accounting_key& right) {
+              return std::tie(left.first, *left.second)
+                  < std::tie(right.first, *right.second);
+          };
+    std::map<accounting_key, std::uint64_t, decltype(compare)> waiting(compare);
+    if (!obligations_.empty() && observed.running_jobs < limits_.maximum_jobs) {
+        for (const auto& next : candidates) {
+            if (next.background)
+                continue;
+            if (next.operation == job_operation::inspect_element) {
+                const auto catalog = inspection_states_.find(
+                    { job_operation::enumerate_elements,
+                      { next.id.source_id, {}, {} } }
+                );
+                // Catalogue discovery supplies the source's element geometry.
+                // A running shared catalogue is already serving this frontier.
+                if (catalog != inspection_states_.end()
+                    && catalog->second.running
+                    && !catalog->second.cancel_requested)
+                    continue;
+            }
+            const auto bytes = next.operation == job_operation::rasterize
+                ? pixel_bytes(next.target)
+                : sources_.at(next.id.source_id).working_bytes;
+            if (bytes <= limits_.in_flight_bytes)
+                waiting.emplace(
+                    accounting_key { next.operation, &next.id }, bytes
+                );
+        }
+    }
+    const auto account = [&](const render_job& admitted, bool required) {
+        // One shared admission advances all owners of this frontier. Remove
+        // it before counting so already admitted work never accrues bypasses.
+        waiting.erase({ admitted.operation, &admitted.resource });
+        if (admitted.operation == job_operation::enumerate_elements)
+            std::erase_if(waiting, [&](const auto& item) {
+                return item.first.first == job_operation::inspect_element
+                    && item.first.second->source_id
+                    == admitted.resource.source_id;
+            });
+        if (waiting.empty())
+            return;
+        for (auto& [key, obligation] : obligations_) {
+            static_cast<void>(key);
+            if (!obligation.frontier)
+                continue;
+            const auto other = waiting.find(
+                { *obligation.frontier, &obligation.dependency }
+            );
+            if (other != waiting.end()
+                && (observed.running_jobs >= limits_.maximum_jobs
+                    || observed.in_flight_bytes
+                        > limits_.in_flight_bytes - other->second))
+                obligation.record_interference(required);
+        }
+    };
     std::vector<render_job> result;
     for (const auto& next : candidates) {
         if (observed.running_jobs >= limits_.maximum_jobs) {
@@ -412,9 +576,12 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
                              source.queued_us,
                              source.working_bytes,
                              job_operation::prepare_source };
+            job.dependency_ready_us = source.queued_us;
+            job.admitted_at_us = now_us;
             source.running = job;
             ++observed.running_jobs;
             observed.in_flight_bytes += source.working_bytes;
+            account(job, !next.background);
             result.push_back(std::move(job));
             continue;
         }
@@ -430,10 +597,13 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
             }
             render_job job { next_job_++,    next.id, {},
                              next.queued_us, bytes,   next.operation };
+            job.dependency_ready_us = state.dependency_ready_us;
+            job.admitted_at_us = now_us;
             state.running = job;
             state.cancel_requested = false;
             observed.in_flight_bytes += bytes;
             ++observed.running_jobs;
+            account(job, !next.background);
             result.push_back(std::move(job));
             continue;
         }
@@ -500,10 +670,13 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
             }
         }
         render_job job { next_job_++, next.id, target, next.queued_us, bytes };
+        job.dependency_ready_us = state.dependency_ready_us;
+        job.admitted_at_us = now_us;
         state.running = job;
         state.cancel_requested = false;
         observed.in_flight_bytes += bytes;
         ++observed.running_jobs;
+        account(job, !next.background);
         result.push_back(std::move(job));
     }
     reclaim_unused_resources();
@@ -517,6 +690,11 @@ std::vector<render_job_id> scheduler::canceled_jobs() const {
         if (state.running && state.cancel_requested) {
             result.push_back(state.running->id);
         }
+    }
+    for (const auto& [id, state] : sources_) {
+        static_cast<void>(id);
+        if (state.running && state.cancel_requested)
+            result.push_back(state.running->id);
     }
     for (const auto& [key, state] : inspection_states_) {
         static_cast<void>(key);
@@ -533,16 +711,29 @@ bool scheduler::complete(
     for (auto& [id, source] : sources_) {
         static_cast<void>(id);
         if (source.running && source.running->id == job) {
+            const bool canceled = source.cancel_requested;
+            const bool accepted = success && !canceled;
             source.running.reset();
-            source.finished = true;
-            source.failed = !success;
-            if (success) {
+            source.finished = !canceled;
+            source.failed = !success && !canceled;
+            source.cancel_requested = false;
+            source.queued_us = 0;
+            if (accepted) {
+                for (auto& [resource, state] : resources_)
+                    if (resource.source_id == id && state.queued_us != 0
+                        && !state.dependency_ready_us)
+                        state.dependency_ready_us = now_us;
+                for (auto& [key, state] : inspection_states_)
+                    if (key.second.source_id == id && state.queued_us != 0
+                        && !state.dependency_ready_us)
+                        state.dependency_ready_us = now_us;
                 ++completed_sources_;
-            } else {
+            } else if (!canceled) {
                 ++failed_;
             }
             clear_constraints();
-            return success;
+            reconcile(now_us);
+            return accepted;
         }
     }
     for (auto& [key, state] : inspection_states_) {
@@ -560,6 +751,7 @@ bool scheduler::complete(
         state.running.reset();
         state.cancel_requested = false;
         state.queued_us = 0;
+        state.dependency_ready_us.reset();
         clear_constraints();
         reconcile(now_us);
         return accepted;
@@ -583,6 +775,7 @@ bool scheduler::complete(
         state.running.reset();
         state.cancel_requested = false;
         state.queued_us = 0;
+        state.dependency_ready_us.reset();
         clear_constraints();
         reconcile(now_us);
         return accepted;

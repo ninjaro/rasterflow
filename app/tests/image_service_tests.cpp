@@ -1,7 +1,9 @@
 #include "include/image_service_tests.hpp"
+#include "../benchmarks/svg_fidelity.hpp"
 #include "rasterflow/qt/image_service.hpp"
 
 #include <QCoreApplication>
+#include <QJsonDocument>
 #include <QPainter>
 #include <QSignalSpy>
 #include <QSvgRenderer>
@@ -21,9 +23,11 @@ using rasterflow::qt::source_handle;
 
 namespace {
 QByteArray svg(const char* color = "red") {
-    return QByteArray("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" "
-                      "height=\"40\" viewBox=\"0 0 20 40\">"
-                      "<rect id=\"face\" width=\"20\" height=\"40\" fill=\"")
+    return QByteArray(
+               "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" "
+               "height=\"40\" viewBox=\"0 0 20 40\">"
+               "<rect id=\"face\" width=\"20\" height=\"40\" fill=\""
+           )
         + color + "\"/></svg>";
 }
 
@@ -95,6 +99,178 @@ void verify_replacement(
     );
 }
 
+}
+
+void image_service_tests::
+    deferred_sources_remain_idle_and_support_readiness_only() {
+    image_service service(this);
+    QSignalSpy ready(&service, &image_service::source_ready);
+    const auto source = service.register_source(
+        svg(), {}, rasterflow::preparation_intent::deferred
+    );
+    // Flush the queued pump; absence of work is a state assertion, not a sleep.
+    QCoreApplication::processEvents();
+    QVERIFY(!source.is_ready());
+    QCOMPARE(service.observations().scheduling.running_jobs, 0U);
+    QCOMPARE(service.observations().observed_operations, 0U);
+    QObject owner;
+    auto* consumer = service.create_consumer(&owner);
+    metadata_request readiness { source,
+                                 {},
+                                 rasterflow::job_operation::prepare_source };
+    consumer->replace_desired({}, { readiness });
+    QVERIFY(consumer->is_pending_required());
+    QTRY_COMPARE_WITH_TIMEOUT(
+        consumer->status_for(readiness).state,
+        rasterflow::qt::image_state::ready, 5000
+    );
+    QCOMPARE(ready.size(), 1);
+    QCOMPARE(service.observations().scheduling.completed_source_jobs, 1U);
+    QCOMPARE(service.observations().element_inspections, 0U);
+    QCOMPARE(service.observations().scheduling.completed_jobs, 0U);
+    QVERIFY(!consumer->is_pending());
+    QVERIFY(!source.is_inspected(QStringLiteral("face")));
+}
+
+void image_service_tests::deferred_preparation_follows_live_demand_data() {
+    QTest::addColumn<bool>("pixels");
+    QTest::newRow("geometry") << false;
+    QTest::newRow("image") << true;
+}
+
+void image_service_tests::deferred_preparation_follows_live_demand() {
+    QFETCH(bool, pixels);
+    image_service service(this, { 1, 1000000, 1 });
+#ifndef NDEBUG
+    service.start_debug_recording();
+#endif
+    const auto source = service.register_source(
+        svg(), {}, rasterflow::preparation_intent::deferred
+    );
+    QObject owner;
+    auto* future = service.create_consumer(&owner);
+    auto* current = service.create_consumer(&owner);
+    auto desired = request(source);
+    metadata_request geometry { source, QStringLiteral("face") };
+    geometry.required = false;
+    geometry.priority = 100;
+    desired.required = false;
+    desired.priority = 100;
+    if (pixels)
+        future->replace_desired({ desired });
+    else
+        future->replace_desired({}, { geometry });
+    QTRY_COMPARE_WITH_TIMEOUT(
+        service.observations().scheduling.running_jobs, 0U, 5000
+    );
+    QCoreApplication::processEvents();
+    metadata_request readiness {
+        source, {}, rasterflow::job_operation::prepare_source, true, -10,
+        500,    400
+    };
+    current->replace_desired({}, { readiness });
+    QCOMPARE(
+        current->status_for(readiness).state,
+        rasterflow::qt::image_state::preparing_source
+    );
+    QVERIFY(!future->is_pending_required());
+    service.set_limits({ 1, 1000000, 1000000 });
+    QTRY_VERIFY_WITH_TIMEOUT(source.is_ready(), 5000);
+    delete current;
+    QTRY_VERIFY_WITH_TIMEOUT(!future->is_pending(), 5000);
+    if (pixels)
+        QVERIFY(!future->image_for(desired).isNull());
+    else
+        QVERIFY(source.is_inspected(QStringLiteral("face")));
+    QCOMPARE(service.observations().scheduling.completed_source_jobs, 1U);
+#ifndef NDEBUG
+    const auto trace = service.finish_debug_recording();
+    QVERIFY(rasterflow::diagnostics::replay(trace).matched);
+    const auto registration
+        = std::ranges::find_if(trace.events, [](const auto& event) {
+              return event.input.operation
+                  == rasterflow::diagnostics::trace_operation::prepare_source;
+          });
+    QVERIFY(registration != trace.events.end());
+    QCOMPARE(
+        registration->input.intent, rasterflow::preparation_intent::deferred
+    );
+#endif
+}
+
+void image_service_tests::
+    canceled_source_preparation_rejects_stale_completion() {
+    image_service service(this, { 1, 1000000, 1000000 });
+    QSignalSpy ready(&service, &image_service::source_ready);
+    QSignalSpy failed(&service, &image_service::source_failed);
+    const auto source = service.register_source(
+        svg(), {}, rasterflow::preparation_intent::deferred
+    );
+    QObject owner;
+    auto* consumer = service.create_consumer(&owner);
+    metadata_request readiness {
+        source, {}, rasterflow::job_operation::prepare_source, false
+    };
+    bool withdrew = false;
+    connect(consumer, &image_consumer::images_changed, &owner, [&] {
+        if (!withdrew && service.observations().scheduling.running_jobs == 1
+            && !source.is_ready()) {
+            withdrew = true;
+            // Pump notifications occur after dispatch, before the owner can
+            // accept the worker completion. No timing-dependent polling.
+            consumer->replace_desired({});
+            readiness.required = true;
+            consumer->replace_desired({}, { readiness });
+        }
+    });
+    consumer->replace_desired({}, { readiness });
+    QTRY_VERIFY_WITH_TIMEOUT(source.is_ready(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(
+        service.observations().scheduling.running_jobs, 0U, 5000
+    );
+    QCOMPARE(ready.size(), 1);
+    QCOMPARE(failed.size(), 0);
+    QVERIFY(withdrew);
+    QCOMPARE(service.observations().canceled_operations, 1U);
+    QCOMPARE(service.observations().scheduling.completed_source_jobs, 1U);
+    QCOMPARE(service.observations().scheduling.failed_jobs, 0U);
+    QVERIFY(!consumer->is_pending());
+}
+
+void image_service_tests::
+    deferred_source_switch_retires_abandoned_preparation() {
+    image_service service(this, { 1, 1000000, 1 });
+    const auto original = service.register_source(
+        svg(), {}, rasterflow::preparation_intent::deferred
+    );
+    const auto replacement = service.register_source(
+        svg("blue"), {}, rasterflow::preparation_intent::deferred
+    );
+    QObject owner;
+    auto* consumer = service.create_consumer(&owner);
+    consumer->replace_desired({ request(original) });
+    QCoreApplication::processEvents();
+    consumer->replace_desired({ request(replacement) });
+    service.set_limits({ 1, 1000000, 1000000 });
+    QTRY_VERIFY_WITH_TIMEOUT(!consumer->is_pending(), 5000);
+    QVERIFY(!consumer->image_for(request(replacement)).isNull());
+    QVERIFY(!original.is_ready());
+    QCOMPARE(service.observations().scheduling.completed_source_jobs, 1U);
+    QCOMPARE(service.observations().scheduling.failed_jobs, 0U);
+}
+
+void image_service_tests::
+    required_registration_promotes_equal_deferred_content() {
+    image_service service(this);
+    const auto deferred = service.register_source(
+        svg(), {}, rasterflow::preparation_intent::deferred
+    );
+    const auto required = service.register_source(svg());
+    QCOMPARE(deferred, required);
+    QTRY_VERIFY_WITH_TIMEOUT(required.is_ready(), 5000);
+    QCOMPARE(service.register_source(svg()), required);
+    QCoreApplication::processEvents();
+    QCOMPARE(service.observations().scheduling.completed_source_jobs, 1U);
 }
 
 void image_service_tests::debug_recording_replays_actual_worker_order() {
@@ -217,8 +393,8 @@ void image_service_tests::debug_recording_bounds_do_not_change_rendering() {
 #endif
 }
 
-void image_service_tests::debug_recording_requires_fresh_owner_thread_service(
-) {
+void image_service_tests::
+    debug_recording_requires_fresh_owner_thread_service() {
     image_service service(this);
     auto foreign = std::async(std::launch::async, [&] {
         try {
@@ -292,8 +468,8 @@ void image_service_tests::speculative_work_does_not_hold_required_readiness() {
     QVERIFY(consumer->image_for(visible).isNull());
 }
 
-void image_service_tests::speculative_residency_releases_pressure_and_recovers(
-) {
+void image_service_tests::
+    speculative_residency_releases_pressure_and_recovers() {
     constexpr std::uint64_t bytes = 125000;
     image_service service(this, { 3, bytes * 2, 1000000 });
     QObject owner;
@@ -431,9 +607,9 @@ void image_service_tests::resource_constraints_are_observable_and_recover() {
     image_service service(this, { 1, 125000, 100000 });
     QObject owner;
     auto* consumer = service.create_consumer(&owner);
-    const auto desired
-        = request(service.register_source(svg(), QStringLiteral("budget-state"))
-        );
+    const auto desired = request(
+        service.register_source(svg(), QStringLiteral("budget-state"))
+    );
     QSignalSpy errors(consumer, &image_consumer::image_failed);
     bool observed_constraint = false;
     connect(consumer, &image_consumer::images_changed, &owner, [&] {
@@ -524,8 +700,8 @@ void image_service_tests::source_constraints_are_not_svg_failures() {
     QCOMPARE(failures.size(), 0);
 }
 
-void image_service_tests::shared_constraint_changes_notify_existing_consumers(
-) {
+void image_service_tests::
+    shared_constraint_changes_notify_existing_consumers() {
     using rasterflow::qt::image_state;
     image_service service(this, { 1, 125000, 2000000 });
     QObject owner;
@@ -591,8 +767,8 @@ void image_service_tests::constrained_observer_can_retire_service() {
     QCOMPARE(consumer->status_for(desired).state, image_state::withdrawn);
 }
 
-void image_service_tests::current_request_states_distinguish_missing_and_failed(
-) {
+void image_service_tests::
+    current_request_states_distinguish_missing_and_failed() {
     using rasterflow::qt::image_state;
     auto service = std::make_unique<image_service>(this);
     QObject owner;
@@ -768,6 +944,13 @@ void image_service_tests::catalog_is_optional_and_preserves_current_images() {
     QTRY_VERIFY_WITH_TIMEOUT(first_image, 5000);
     QVERIFY(!waited_for_catalog);
     QTRY_VERIFY_WITH_TIMEOUT(source.is_catalog_ready(), 5000);
+    const auto catalog_cost = service.operation_cost_for(
+        rasterflow::job_operation::enumerate_elements, catalog.resource()
+    );
+    QVERIFY(catalog_cost);
+    QCOMPARE(catalog_cost->completions, 1ULL);
+    QVERIFY(catalog_cost->latest.timing.inspection_us);
+    QVERIFY(!catalog_cost->latest.timing.raster_us);
     QCOMPARE(
         source.list_element_ids(),
         (QStringList { QStringLiteral("back"), QStringLiteral("face") })
@@ -1169,6 +1352,7 @@ void image_service_tests::historical_sources_and_failures_do_not_accumulate() {
         );
         QCOMPARE(service.observations().source_aliases, std::size_t(0));
         QCOMPARE(service.observations().source_bytes, 0ULL);
+        QCOMPARE(service.observations().operation_cost_records, std::size_t(0));
         QCOMPARE(service.observations().failed_resources, std::size_t(0));
         QCOMPARE(
             service.observations().scheduling.resource_records, std::size_t(0)
@@ -1290,6 +1474,282 @@ void image_service_tests::coalesced_sizes_and_pixel_parity() {
     QCOMPARE(service.observations().scheduling.completed_jobs, 1ULL);
 }
 
+void image_service_tests::direct_qt_fidelity_data() {
+    QTest::addColumn<int>("dpr");
+    QTest::addColumn<QString>("element");
+    QTest::addColumn<int>("frame");
+    for (int dpr : { 1, 2 })
+        for (const auto& element : { QString(), QStringLiteral("scene") })
+            for (int frame : { 0, 1, 2 })
+                QTest::newRow(
+                    qPrintable(QStringLiteral("dpr%1-%2-frame%3")
+                                   .arg(dpr)
+                                   .arg(element)
+                                   .arg(frame))
+                ) << dpr
+                  << element << frame;
+}
+
+void image_service_tests::direct_qt_fidelity() {
+    QFETCH(int, dpr);
+    QFETCH(QString, element);
+    QFETCH(int, frame);
+    // Authored test geometry, not a modified corpus asset. Nonzero origins,
+    // gradients, clip paths, opacity and curves exercise actual Qt painting.
+    const QByteArray bytes(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"10 20 80 60\">"
+        "<defs><linearGradient id=\"gradient\"><stop stop-color=\"red\"/>"
+        "<stop offset=\"1\" stop-color=\"blue\" stop-opacity=\".3\"/>"
+        "</linearGradient><clipPath id=\"clip\">"
+        "<circle cx=\"45\" cy=\"45\" r=\"24\"/></clipPath></defs>"
+        "<g id=\"scene\" opacity=\".7\" clip-path=\"url(#clip)\">"
+        "<rect x=\"15\" y=\"25\" width=\"65\" height=\"45\" "
+        "fill=\"url(#gradient)\"/>"
+        "<path d=\"M 12,55 Q 55,22 78,62\" fill=\"none\" stroke=\"green\" "
+        "stroke-width=\"3\"/>"
+        "</g></svg>"
+    );
+    QSvgRenderer direct;
+    QVERIFY(svg_fidelity::load_static(direct, bytes));
+    const auto geometry = element.isEmpty() ? direct.viewBoxF()
+                                            : direct.boundsOnElement(element);
+    const auto viewport = frame == 0 ? QRectF()
+        : frame == 1                 ? QRectF(25, 30, 40, 25)
+                                     : QRectF(-5, -10, 120, 110);
+    image_service service(this);
+    QObject owner;
+    auto* first = service.create_consumer(&owner);
+    auto* second = service.create_consumer(&owner);
+    auto desired = request(service.register_source(bytes));
+    desired.element_id = element;
+    desired.viewport = viewport;
+    QImage held;
+    QString held_digest;
+    for (const auto logical :
+         { QSize(71, 43), QSize(149, 97), QSize(61, 137) }) {
+        desired.physical_size = logical * dpr;
+        first->replace_desired({ desired });
+        second->replace_desired({ desired });
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !first->image_for(desired).isNull() && !first->is_pending()
+                && !second->is_pending(),
+            5000
+        );
+        const auto image = first->image_for(desired);
+        QCOMPARE(image.constBits(), second->image_for(desired).constBits());
+        const auto difference = svg_fidelity::difference(
+            image,
+            svg_fidelity::reference(direct, element, image.size(), viewport)
+        );
+        QVERIFY2(
+            difference["different_pixels"].toInteger() == 0,
+            QJsonDocument(difference).toJson().constData()
+        );
+        // The crop can lie wholly inside the translucent shape; the full and
+        // outset views must retain a transparent background.
+        if (frame != 1)
+            QVERIFY(difference["transparent_pixels"].toInteger() > 0);
+        QVERIFY(difference["translucent_pixels"].toInteger() > 0);
+        if (held.isNull()) {
+            held = image;
+            held_digest = svg_fidelity::digest(held);
+        }
+    }
+    QVERIFY(!geometry.isEmpty());
+    first->replace_desired({});
+    second->replace_desired({});
+    service.set_limits({ 1, 0, 1000000 });
+    QTRY_COMPARE_WITH_TIMEOUT(
+        service.observations().scheduling.resident_bytes, 0ULL, 5000
+    );
+    QCOMPARE(svg_fidelity::digest(held), held_digest);
+}
+
+void image_service_tests::pixel_difference_reports_exact_changes() {
+    QImage reference(3, 2, QImage::Format_ARGB32_Premultiplied);
+    reference.fill(Qt::transparent);
+    auto changed = reference;
+    // A single one-unit channel difference must fail. No visual tolerance.
+    changed.setPixel(2, 1, qRgba(0, 0, 0, 1));
+    const auto difference = svg_fidelity::difference(changed, reference);
+    QCOMPARE(difference["different_pixels"].toInteger(), 1);
+    QCOMPARE(difference["max_channel_delta"].toInt(), 1);
+    QCOMPARE(difference["absolute_channel_error"].toInteger(), 1);
+    QCOMPARE(
+        difference["difference_bounds"].toArray(), (QJsonArray { 2, 1, 1, 1 })
+    );
+    QVERIFY(difference["actual_sha256"] != difference["reference_sha256"]);
+    QCOMPARE(
+        svg_fidelity::difference(reference, reference)["different_pixels"]
+            .toInteger(),
+        0
+    );
+    QSvgRenderer direct;
+    QVERIFY(svg_fidelity::load_static(direct, svg()));
+    const auto fitted
+        = svg_fidelity::reference(direct, QStringLiteral("face"), { 60, 60 });
+    QImage stretched(60, 60, QImage::Format_ARGB32_Premultiplied);
+    stretched.fill(Qt::transparent);
+    {
+        QPainter painter(&stretched);
+        painter.setRenderHint(QPainter::Antialiasing);
+        direct.render(&painter, QStringLiteral("face"), QRectF(0, 0, 60, 60));
+    }
+    QVERIFY(
+        svg_fidelity::difference(stretched, fitted)["different_pixels"]
+            .toInteger()
+        > 0
+    );
+}
+
+void image_service_tests::animated_svg_is_static_data() {
+    QTest::addColumn<bool>("css");
+    QTest::addColumn<QString>("element");
+    QTest::addColumn<int>("dpr");
+    for (bool css : { false, true })
+        for (const auto& element : { QString(), QStringLiteral("face") })
+            for (int dpr : { 1, 2 })
+                QTest::newRow(
+                    qPrintable(QStringLiteral("%1-%2-dpr%3")
+                                   .arg(css ? "css" : "smil")
+                                   .arg(element)
+                                   .arg(dpr))
+                ) << css
+                  << element << dpr;
+}
+
+void image_service_tests::animated_svg_is_static() {
+    QFETCH(bool, css);
+    QFETCH(QString, element);
+    QFETCH(int, dpr);
+    const QByteArray opening(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 40">)"
+    );
+    const QByteArray rectangle(
+        R"(<rect id="face" width="20" height="40" fill="red">)"
+    );
+    const QByteArray ending("</rect></svg>");
+    const auto baseline = opening + rectangle + ending;
+    // Animation never specifies red. The old frame-zero attempt therefore
+    // cannot accidentally satisfy the base-attribute expectation by timing.
+    const QByteArray style(
+        "<style>@keyframes pulse {from {fill:blue;} to {fill:green;}}"
+        "#face {animation: pulse 0.01s infinite;}</style>"
+    );
+    const QByteArray smil(
+        "<animate attributeName=\"fill\" values=\"blue;green;blue\" "
+        "dur=\"0.01s\" repeatCount=\"indefinite\"/>"
+        "<animateTransform attributeName=\"transform\" type=\"translate\" "
+        "values=\"2 0;4 0;2 0\" dur=\"0.01s\" repeatCount=\"indefinite\"/>"
+    );
+    const auto bytes = css ? opening + style + rectangle + ending
+                           : opening + rectangle + smil + ending;
+    const auto environment = qgetenv("QT_SVG_DEFAULT_OPTIONS");
+    QSvgRenderer external_before(bytes);
+    const auto external_options = external_before.options();
+    if (external_options == QtSvg::NoOption)
+        QVERIFY(external_before.animated());
+    QSvgRenderer direct;
+    QVERIFY(svg_fidelity::load_static(direct, bytes));
+    QVERIFY(!direct.animated());
+    QSvgRenderer plain;
+    QVERIFY(svg_fidelity::load_static(plain, baseline));
+
+    const rasterflow::scheduler_limits limits { 1, 1000000, 1000000 };
+    image_service service(this, limits);
+    QObject owner;
+    auto* first = service.create_consumer(&owner);
+    auto* second = service.create_consumer(&owner);
+    auto* metadata = service.create_consumer(&owner);
+    const auto source = service.register_source(bytes);
+    metadata_request geometry { source, QStringLiteral("face") };
+    auto catalog = geometry;
+    catalog.element_id.clear();
+    catalog.operation = rasterflow::job_operation::enumerate_elements;
+    metadata->replace_desired({}, { geometry, catalog });
+    QTRY_VERIFY_WITH_TIMEOUT(
+        source.is_ready() && source.is_catalog_ready()
+            && source.is_inspected(geometry.element_id),
+        5000
+    );
+    QCOMPARE(source.bounds(), direct.viewBoxF());
+    QCOMPARE(
+        source.bounds(geometry.element_id),
+        plain.boundsOnElement(geometry.element_id)
+    );
+    QVERIFY(source.list_element_ids().contains(geometry.element_id));
+    auto desired = request(source, QSize(71, 43) * dpr);
+    desired.element_id = element;
+    const auto other
+        = request(service.register_source(svg("blue")), desired.physical_size);
+    QImage held;
+    QString held_digest;
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        const auto before = service.observations().scheduling.completed_jobs;
+        first->replace_desired({ desired });
+        second->replace_desired({ desired });
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !first->image_for(desired).isNull() && !first->is_pending()
+                && !second->is_pending(),
+            5000
+        );
+        const auto image = first->image_for(desired);
+        QCOMPARE(image.constBits(), second->image_for(desired).constBits());
+        QCOMPARE(service.observations().scheduling.completed_jobs, before + 1);
+        const auto expected
+            = svg_fidelity::reference(plain, element, image.size());
+        QCOMPARE(
+            svg_fidelity::digest(
+                svg_fidelity::reference(direct, element, image.size())
+            ),
+            svg_fidelity::digest(expected)
+        );
+        const auto difference = svg_fidelity::difference(image, expected);
+        QVERIFY2(
+            difference["different_pixels"].toInteger() == 0,
+            QJsonDocument(difference).toJson().constData()
+        );
+        if (held.isNull()) {
+            held = image;
+            held_digest = svg_fidelity::digest(image);
+        }
+        QCOMPARE(svg_fidelity::digest(image), held_digest);
+        for (int read = 0; read < 3; ++read) {
+            first->replace_desired({ desired });
+            QCoreApplication::processEvents();
+            QCOMPARE(
+                svg_fidelity::digest(first->image_for(desired)), held_digest
+            );
+        }
+        QCOMPARE(service.observations().scheduling.completed_jobs, before + 1);
+        first->replace_desired({ other });
+        second->replace_desired({ other });
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !first->image_for(other).isNull() && !first->is_pending()
+                && !second->is_pending(),
+            5000
+        );
+        QVERIFY(first->image_for(desired).isNull());
+        QCOMPARE(first->image_for(other).pixelColor(10, 10), QColor(Qt::blue));
+        QCOMPARE(
+            source.bounds(geometry.element_id),
+            plain.boundsOnElement(geometry.element_id)
+        );
+        first->replace_desired({});
+        second->replace_desired({});
+        service.set_limits({ 1, 0, 1000000 });
+        QTRY_COMPARE_WITH_TIMEOUT(
+            service.observations().scheduling.resident_bytes, 0ULL, 5000
+        );
+        QCOMPARE(svg_fidelity::digest(held), held_digest);
+        service.set_limits(limits);
+    }
+    QSvgRenderer external_after(bytes);
+    QCOMPARE(external_after.options(), external_options);
+    QCOMPARE(external_after.animated(), external_before.animated());
+    QCOMPARE(qgetenv("QT_SVG_DEFAULT_OPTIONS"), environment);
+}
+
 void image_service_tests::one_consumer_retiring_preserves_another() {
     image_service service(this);
     QObject owner;
@@ -1396,8 +1856,8 @@ void image_service_tests::observer_can_retire_owner_or_service() {
     QVERIFY(!service);
 }
 
-void image_service_tests::different_service_and_bad_element_rejected_atomically(
-) {
+void image_service_tests::
+    different_service_and_bad_element_rejected_atomically() {
     image_service first(this);
     image_service second(this);
     QObject owner;
@@ -1482,8 +1942,8 @@ void image_service_tests::caller_owned_bytes_are_snapshotted() {
     );
 }
 
-void image_service_tests::asynchronous_source_failure_is_terminal_and_reported(
-) {
+void image_service_tests::
+    asynchronous_source_failure_is_terminal_and_reported() {
     image_service service(this);
     QObject owner;
     auto* consumer = service.create_consumer(&owner);
@@ -1503,8 +1963,8 @@ void image_service_tests::asynchronous_source_failure_is_terminal_and_reported(
     QCOMPARE(service.observations().scheduling.completed_jobs, 0ULL);
 }
 
-void image_service_tests::source_reinspection_preserves_cached_document_raster(
-) {
+void image_service_tests::
+    source_reinspection_preserves_cached_document_raster() {
     image_service service(this);
     QObject owner;
     auto* consumer = service.create_consumer(&owner);
@@ -1586,6 +2046,199 @@ void image_service_tests::service_clock_supplies_monotonic_deadlines() {
     consumer->replace_desired({ desired });
     QTRY_VERIFY_WITH_TIMEOUT(!consumer->image_for(desired).isNull(), 5000);
     QVERIFY(service.now_us() >= before);
+}
+
+void image_service_tests::operation_costs_attribute_shared_work() {
+    image_service service(this, { 1, 1000000, 1000000 });
+    QObject owner;
+    auto* first = service.create_consumer(&owner);
+    auto* second = service.create_consumer(&owner);
+    const auto desired = request(service.register_source(svg()));
+    const rasterflow::resource_id source_id { desired.source.content_id(),
+                                              {},
+                                              {} };
+    QVERIFY(!service.operation_cost_for(
+        rasterflow::job_operation::prepare_source, source_id
+    ));
+    first->replace_desired({ desired });
+    second->replace_desired({ desired });
+    QTRY_VERIFY_WITH_TIMEOUT(!first->image_for(desired).isNull(), 5000);
+    QCOMPARE(
+        first->image_for(desired).constBits(),
+        second->image_for(desired).constBits()
+    );
+    QCOMPARE(service.observations().observed_operations, 3ULL);
+    QCOMPARE(service.observations().operation_cost_records, std::size_t(3));
+    QCOMPARE(service.observations().renderer_context_misses, 1ULL);
+    QCOMPARE(service.observations().renderer_context_hits, 2ULL);
+    for (const auto& record : service.operation_costs()) {
+        QCOMPARE(record.completions, 1ULL);
+        QCOMPARE(
+            record.latest.outcome, rasterflow::operation_outcome::accepted
+        );
+        QCOMPARE(
+            record.latest.job.resource.source_id, desired.source.content_id()
+        );
+        QVERIFY(
+            record.latest.renderer_configuration.find("DisableAnimations")
+            != std::string::npos
+        );
+        const auto time = rasterflow::elapsed_for(record.latest);
+        QVERIFY(record.latest.renderer_options);
+        QVERIFY(
+            (*record.latest.renderer_options
+             & static_cast<std::uint64_t>(QtSvg::DisableAnimations))
+            != 0
+        );
+        QVERIFY(time.worker_elapsed_us);
+        QVERIFY(time.dependency_wait_us);
+        QVERIFY(time.admission_wait_us);
+        QVERIFY(time.submission_us);
+        QVERIFY(time.worker_wait_us);
+        QVERIFY(time.delivery_wait_us);
+        QVERIFY(time.owner_processing_us);
+        QCOMPARE(
+            *time.dependency_wait_us + *time.admission_wait_us
+                + *time.submission_us + *time.worker_wait_us
+                + *time.worker_elapsed_us + *time.delivery_wait_us
+                + *time.owner_processing_us,
+            *time.total_elapsed_us
+        );
+        QVERIFY(record.estimate);
+        QCOMPARE(record.estimate->elapsed_us, *time.worker_elapsed_us);
+        QCOMPARE(record.estimate->comparable_samples, 1ULL);
+        const auto& timing = record.latest.timing;
+        const auto parts = timing.renderer_load_us.value_or(0)
+            + timing.source_validation_us.value_or(0)
+            + timing.inspection_us.value_or(0) + timing.raster_us.value_or(0);
+        QVERIFY(parts <= *time.worker_elapsed_us);
+        switch (record.latest.job.operation) {
+        case rasterflow::job_operation::prepare_source:
+            QCOMPARE(record.latest.context, rasterflow::renderer_context::miss);
+            QVERIFY(timing.renderer_load_us);
+            QVERIFY(timing.source_validation_us);
+            QVERIFY(!timing.inspection_us && !timing.raster_us);
+            break;
+        case rasterflow::job_operation::inspect_element:
+            QCOMPARE(record.latest.context, rasterflow::renderer_context::hit);
+            QCOMPARE(timing.renderer_load_us, std::optional<std::int64_t>(0));
+            QVERIFY(timing.inspection_us);
+            QVERIFY(!timing.source_validation_us && !timing.raster_us);
+            break;
+        case rasterflow::job_operation::rasterize:
+            QCOMPARE(
+                record.latest.job.size.width, first->image_for(desired).width()
+            );
+            QCOMPARE(
+                record.latest.job.size.height,
+                first->image_for(desired).height()
+            );
+            QCOMPARE(record.latest.job.resource, desired.resource());
+            QVERIFY(timing.raster_us);
+            QVERIFY(!timing.source_validation_us && !timing.inspection_us);
+            break;
+        case rasterflow::job_operation::enumerate_elements:
+            QFAIL("ordinary image demand must not enumerate the catalogue");
+        }
+    }
+    first->replace_desired({});
+    QCOMPARE(service.observations().operation_cost_records, std::size_t(3));
+    QVERIFY(!second->image_for(desired).isNull());
+}
+
+void image_service_tests::
+    operation_costs_distinguish_reparsing_and_replacement() {
+    image_service service(this, { 1, 10000000, 10000000 });
+    QObject owner;
+    auto* consumer = service.create_consumer(&owner);
+    auto desired = request(service.register_source(svg()));
+    consumer->replace_desired({ desired });
+    QTRY_VERIFY_WITH_TIMEOUT(!consumer->image_for(desired).isNull(), 5000);
+    const auto held = consumer->image_for(desired);
+    const auto first = service.operation_cost_for(
+        rasterflow::job_operation::rasterize, desired.resource()
+    );
+    QVERIFY(first);
+    QCOMPARE(first->latest.context, rasterflow::renderer_context::hit);
+    const auto another = service.register_source(svg("blue"));
+    QTRY_VERIFY_WITH_TIMEOUT(another.is_ready(), 5000);
+    desired.physical_size = QSize(200, 200);
+    consumer->replace_desired({ desired });
+    QTRY_VERIFY_WITH_TIMEOUT(!consumer->image_for(desired).isNull(), 5000);
+    const auto reparsed = service.operation_cost_for(
+        rasterflow::job_operation::rasterize, desired.resource()
+    );
+    QVERIFY(reparsed);
+    QCOMPARE(reparsed->latest.context, rasterflow::renderer_context::miss);
+    QVERIFY(reparsed->latest.timing.renderer_load_us);
+    QCOMPARE(reparsed->completions, 2ULL);
+    QCOMPARE(reparsed->estimate->comparable_samples, 1ULL);
+    QCOMPARE(
+        reparsed->latest.job.size.width, consumer->image_for(desired).width()
+    );
+    desired = request(another);
+    desired.viewport = QRectF(0, 0, 20, 40);
+    consumer->replace_desired({ desired });
+    QTRY_VERIFY_WITH_TIMEOUT(!consumer->image_for(desired).isNull(), 5000);
+    const auto replaced = service.operation_cost_for(
+        rasterflow::job_operation::rasterize, desired.resource()
+    );
+    QVERIFY(replaced);
+    QCOMPARE(replaced->completions, 1ULL);
+    QCOMPARE(replaced->latest.job.resource, desired.resource());
+    QVERIFY(!replaced->latest.job.resource.render_options.empty());
+    QCOMPARE(consumer->image_for(desired).pixelColor(10, 10), QColor(Qt::blue));
+    QCOMPARE(held.pixelColor(10, 10), QColor(Qt::red));
+}
+
+void image_service_tests::operation_costs_cancel_without_retaining_history() {
+    image_service service(this, { 1, 0, 1000000 });
+    QObject owner;
+    auto* consumer = service.create_consumer(&owner);
+    auto source = service.register_source(svg());
+    QTRY_VERIFY_WITH_TIMEOUT(source.is_ready(), 5000);
+    const metadata_request geometry { source, QStringLiteral("face") };
+    bool canceled = false;
+    connect(consumer, &image_consumer::images_changed, &owner, [&] {
+        if (!canceled
+            && consumer->status_for(geometry).state
+                == rasterflow::qt::image_state::inspecting_metadata
+            && service.observations().scheduling.running_jobs == 1) {
+            canceled = true;
+            consumer->replace_desired({});
+        }
+    });
+    consumer->replace_desired({}, { geometry });
+    QTRY_COMPARE_WITH_TIMEOUT(
+        service.observations().canceled_operations, 1ULL, 5000
+    );
+    QVERIFY(canceled);
+    QVERIFY(!source.is_inspected(geometry.element_id));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        !service.operation_cost_for(
+            rasterflow::job_operation::inspect_element, geometry.resource()
+        ),
+        5000
+    );
+    source = {};
+    // geometry owns its snapshot until the scope ends. Preparation is retained
+    // for that live handle, but the canceled inspection is not a history entry.
+    QCOMPARE(service.observations().operation_cost_records, std::size_t(1));
+    QCOMPARE(service.observations().scheduling.completed_inspection_jobs, 0ULL);
+}
+
+void image_service_tests::operation_costs_keep_failed_preparation_uncertain() {
+    image_service service(this);
+    const auto source = service.register_source(QByteArray("invalid SVG"));
+    QTRY_VERIFY_WITH_TIMEOUT(!source.error().isEmpty(), 5000);
+    const auto record = service.operation_cost_for(
+        rasterflow::job_operation::prepare_source,
+        { source.content_id(), {}, {} }
+    );
+    QVERIFY(record);
+    QVERIFY(!record->estimate);
+    QCOMPARE(record->latest.outcome, rasterflow::operation_outcome::failed);
+    QVERIFY(rasterflow::elapsed_for(record->latest).worker_elapsed_us);
 }
 
 QTEST_GUILESS_MAIN(image_service_tests)
