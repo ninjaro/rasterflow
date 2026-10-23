@@ -16,6 +16,13 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
+try:
+    import resource
+except ImportError:
+    resource = None
+
+from monitor_workload import WorkloadMonitor
+
 
 PROJECT = Path(__file__).resolve().parents[2]
 WORKSPACE = PROJECT.parent
@@ -86,6 +93,11 @@ def validate_result(result, mode, iterations):
 
     if not isinstance(result, dict):
         raise ValueError("missing workload result object")
+    if mode == "cancel_source":
+        counters = result.get("counters", {})
+        if result.get("canceled") is not True or counters.get("canceled_operations") != 1 or counters.get("completed_sources") != 1 or counters.get("running_jobs") != 0:
+            raise ValueError("missing source cancellation acknowledgement/current completion")
+        return
     if mode in PROFILE_MODES:
         values = result.get("latencies_us", [])
         if len(values) != 1 or not measured(values[0]) or not measured(result.get("cpu_us")) or not measured(result.get("operation_delta")):
@@ -315,9 +327,14 @@ def inventory(spec, output):
 
 
 class Runner:
-    def __init__(self, output):
+    def __init__(self, output, producer=False, monitor=None, interval_ms=1000, history_capacity=0):
         self.output = output
         self.records = []
+        self.producer = producer
+        self.monitor = monitor
+        self.interval_ms = interval_ms
+        self.history_capacity = history_capacity
+        self.hosts = {}
 
     def run(self, label, command, timeout=180):
         directory = self.output / "runs" / label
@@ -329,41 +346,83 @@ class Runner:
             folder = directory / name
             folder.mkdir(mode=0o700)
             env[key] = str(folder)
+        host_profile = self.hosts.get(str(command[0]))
+        observing = bool(self.monitor and host_profile == "debug")
+        if self.producer and host_profile == "debug":
+            env["RASTERFLOW_MONITOR"] = "1"
+        else:
+            env.pop("RASTERFLOW_MONITOR", None)
+        env.pop("RASTERFLOW_MONITOR_GATE", None)
+        if observing:
+            env["RASTERFLOW_MONITOR_GATE"] = "1"
+        session = WorkloadMonitor(self.monitor, directory, self.interval_ms, self.history_capacity, timeout) if observing else None
         start = time.monotonic()
+        child_cpu = resource.getrusage(resource.RUSAGE_CHILDREN) if resource else None
+        controller_cpu = time.process_time_ns()
         timed_out = False
+        monitor_result = None
+        controller_error = None
         with (directory / "stdout").open("w") as stdout, (directory / "stderr").open("w") as stderr, (directory / "process.csv").open("w") as sample:
             writer = csv.DictWriter(sample, fieldnames=("elapsed_s", "rss_kib", "hwm_kib", "threads"))
             writer.writeheader()
-            process = subprocess.Popen(command, stdout=stdout, stderr=stderr, env=env, cwd=PROJECT)
-            while process.poll() is None:
-                row = {"elapsed_s": round(time.monotonic() - start, 4)}
-                try:
-                    for line in Path(f"/proc/{process.pid}/status").read_text().splitlines():
-                        key, _, value = line.partition(":")
-                        if key in ("VmRSS", "VmHWM", "Threads"):
-                            row[{"VmRSS": "rss_kib", "VmHWM": "hwm_kib", "Threads": "threads"}[key]] = int(value.split()[0])
-                except (FileNotFoundError, PermissionError, ProcessLookupError):
-                    pass
-                writer.writerow(row)
-                sample.flush()
-                if time.monotonic() - start > timeout:
-                    timed_out = True
+            process = subprocess.Popen(command, stdout=stdout, stderr=stderr, env=env, cwd=PROJECT,
+                                       stdin=subprocess.PIPE if observing else None, text=True)
+            try:
+                if session:
+                    session.start(process)
+                while process.poll() is None:
+                    row = {"elapsed_s": round(time.monotonic() - start, 4)}
+                    try:
+                        for line in Path(f"/proc/{process.pid}/status").read_text().splitlines():
+                            key, _, value = line.partition(":")
+                            if key in ("VmRSS", "VmHWM", "Threads"):
+                                row[{"VmRSS": "rss_kib", "VmHWM": "hwm_kib", "Threads": "threads"}[key]] = int(value.split()[0])
+                    except (FileNotFoundError, PermissionError, ProcessLookupError):
+                        pass
+                    writer.writerow(row)
+                    sample.flush()
+                    if time.monotonic() - start > timeout:
+                        timed_out = True
+                        process.kill()
+                        break
+                    time.sleep(0.02)
+                    if session:
+                        session.tick(process)
+                code = process.wait()
+                if session and code == 0:
+                    monitor_result = session.finish()
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                controller_error = str(error)
+            finally:
+                if process.poll() is None:
                     process.kill()
-                    break
-                time.sleep(0.02)
-            code = process.wait()
+                    process.wait()
+                if process.stdin:
+                    process.stdin.close()
+                if session:
+                    session.close()
+                code = process.returncode
+        final_cpu = resource.getrusage(resource.RUSAGE_CHILDREN) if resource else None
         record = {"label": label, "command": [str(x) for x in command], "returncode": code,
+                  "children_cpu_us": round(1e6 * (final_cpu.ru_utime + final_cpu.ru_stime - child_cpu.ru_utime - child_cpu.ru_stime)) if resource else None,
+                  "controller_cpu_us": (time.process_time_ns() - controller_cpu) // 1000,
                   "seconds": round(time.monotonic() - start, 6), "controller_timeout": timed_out,
-                  "directory": str(directory)}
+                  "directory": str(directory), "monitor": monitor_result,
+                  "producer": bool(self.producer and host_profile == "debug"),
+                  "controller_error": controller_error,
+                  "monitor_status": (monitor_result["status"] if monitor_result else
+                                     "not_applicable: Release producer disabled" if self.monitor and host_profile == "release" else
+                                     "failed" if controller_error else
+                                     "disconnected" if self.producer and host_profile == "debug" else "not_requested")}
         self.records.append(record)
         with (self.output / "commands.jsonl").open("a") as stream:
             stream.write(json.dumps(record) + "\n")
-        if code:
-            raise RuntimeError(f"{label}: exit {code}; diagnostics: {directory / 'stderr'}")
+        if code or controller_error:
+            raise RuntimeError(f"{label}: exit {code}; {controller_error or ''}; diagnostics: {directory / 'stderr'}")
         return directory
 
 
-def build(runner, profile, developer):
+def build(runner, profile, developer, monitor_prefix=None):
     """Use the existing real SDK, without redefining any Rasterflow target."""
     prefix = runner.output / "sdk" / profile
     runner.run(f"{profile}-library-build", ["cmake", "--build", str(developer), "--target", "qt__qt", "--parallel", "2"])
@@ -376,17 +435,20 @@ def build(runner, profile, developer):
         'find_package(rasterflow CONFIG REQUIRED)\n'
         f'add_executable(rasterflow_real_svg_workloads "{(HERE / "real_svg_workloads.cpp").as_posix()}")\n'
         'target_link_libraries(rasterflow_real_svg_workloads PRIVATE rasterflow::qt__qt)\n'
-        'target_compile_options(rasterflow_real_svg_workloads PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror)\n')
+        'target_compile_options(rasterflow_real_svg_workloads PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror)\n'
+        + ('if(CMAKE_BUILD_TYPE STREQUAL \"Debug\")\nfind_package(monitor CONFIG REQUIRED)\ntarget_link_libraries(rasterflow_real_svg_workloads PRIVATE monitor::watchdog_client__client)\ntarget_compile_definitions(rasterflow_real_svg_workloads PRIVATE RASTERFLOW_MONITOR_HOST)\nendif()\n' if monitor_prefix else ''))
     destination = runner.output / "build" / profile
     cache = (developer / "CMakeCache.txt").read_text()
     compiler = re.search(r"^CMAKE_CXX_COMPILER:[^=]+=(.+)$", cache, re.MULTILINE)
     if not compiler:
         raise ValueError("developer build has no recorded C++ compiler")
     runner.run(f"{profile}-configure", ["cmake", "-S", str(client), "-B", str(destination),
-                                      f"-DCMAKE_BUILD_TYPE={profile.title()}", f"-DCMAKE_PREFIX_PATH={prefix}",
+                                      f"-DCMAKE_BUILD_TYPE={profile.title()}", f"-DCMAKE_PREFIX_PATH={prefix}" + (f";{monitor_prefix}" if monitor_prefix else ""),
                                       f"-DCMAKE_CXX_COMPILER={compiler.group(1)}"])
     runner.run(f"{profile}-build", ["cmake", "--build", str(destination), "--parallel", "2"])
-    return destination / "rasterflow_real_svg_workloads"
+    executable = destination / "rasterflow_real_svg_workloads"
+    runner.hosts[str(executable)] = profile
+    return executable
 
 
 def collect(results, output):
@@ -444,8 +506,15 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new directory below rasterflow/.ecosystem")
     parser.add_argument("--workspace", type=Path, default=WORKSPACE)
     parser.add_argument("--examples", type=Path, default=Path("/usr/share/inkscape/examples"))
+    parser.add_argument("--monitor-prefix", type=Path, help="installed real Monitor SDK, Debug executable host only")
+    parser.add_argument("--producer", action="store_true", help="opt-in Debug host discovery endpoint; no progress owners")
+    parser.add_argument("--monitor", type=Path, help="observe Debug workloads with this real Monitor console")
+    parser.add_argument("--monitor-interval-ms", type=int, default=1000, help="existing Monitor poll interval, not a hang threshold")
+    parser.add_argument("--monitor-history", type=int, default=0, help="explicit bounded history capacity, required with --monitor")
     parser.add_argument("--select", help="comma-separated corpus IDs; omitted means all 16")
     parser.add_argument("--profiles", default="debug,release")
+    parser.add_argument("--debug-build", type=Path, help="explicit current canonical Debug developer build")
+    parser.add_argument("--release-build", type=Path, help="explicit current canonical Release developer build")
     parser.add_argument("--batches", type=int, default=3)
     parser.add_argument("--cold-per-batch", type=int, default=10)
     parser.add_argument("--modes", default="cold," + ",".join(MODES) + ",shutdown_prepare,shutdown_render")
@@ -460,7 +529,7 @@ def main():
     parser.add_argument("--profile-worker-ms", type=int, help="explicit worker elapsed budget; no default")
     args = parser.parse_args()
     modes = args.modes.split(",")
-    if set(modes) - (set(MODES) | set(CONTENTION_MODES) | PROFILE_MODES | {"cold", "shutdown_prepare", "shutdown_render", "fidelity"}):
+    if set(modes) - (set(MODES) | set(CONTENTION_MODES) | PROFILE_MODES | {"cold", "shutdown_prepare", "shutdown_render", "fidelity", "cancel_source"}):
         parser.error("unknown workload mode")
     profile_plan = None
     if set(modes) & PROFILE_MODES:
@@ -489,6 +558,18 @@ def main():
         parser.error("output must remain below Rasterflow's .ecosystem")
     if args.batches < 1 or args.cold_per_batch < 1 or args.contention_repeats < 1 or args.arrivals < 6:
         parser.error("batch/repetition counts must be positive; mixed arrivals must be at least 6")
+    if (args.producer or args.monitor) and not args.monitor_prefix:
+        parser.error("producer/observation requires an installed --monitor-prefix")
+    if args.monitor and (args.monitor_history < 1 or not 50 <= args.monitor_interval_ms <= 60000):
+        parser.error("observation requires positive --monitor-history and existing 50..60000 ms interval")
+    if args.monitor_prefix:
+        args.monitor_prefix = args.monitor_prefix.resolve()
+        if not args.monitor_prefix.is_dir():
+            parser.error("Monitor SDK prefix must be an existing installed package directory")
+    if args.monitor:
+        args.monitor = args.monitor.resolve()
+        if not args.monitor.is_file() or not os.access(args.monitor, os.X_OK):
+            parser.error("Monitor console must be an existing executable")
     output.mkdir(parents=True, exist_ok=False)
     environment = {"platform": platform.platform(), "cpu_count": os.cpu_count(),
                    "loadavg": os.getloadavg(), "cpuinfo": Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else None,
@@ -496,7 +577,7 @@ def main():
                    "command": os.sys.argv, "clock": "monotonic/perf_counter; process CPU clock",
                    "cold_definition": "fresh process/service/renderer; OS page cache NOT flushed",
                    "quantile_definition": "nearest rank; no interpolation; report n; small n p99 is a maximum"}
-    environment["harness_sha256"] = {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in ("real_svg_workloads.cpp", "run_real_svg.py", "svg_fidelity.hpp")}
+    environment["harness_sha256"] = {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in ("real_svg_workloads.cpp", "run_real_svg.py", "svg_fidelity.hpp", "monitor_host.hpp", "monitor_workload.py")}
     snapshot = output / "harness"
     snapshot.mkdir()
     for name in environment["harness_sha256"]:
@@ -515,13 +596,14 @@ def main():
             parser.error("unknown corpus ID")
         corpus = [x for x in corpus if x["id"] in wanted]
     (output / "corpus.json").write_text(json.dumps(corpus, indent=2) + "\n")
-    runner = Runner(output)
+    runner = Runner(output, args.producer or bool(args.monitor), args.monitor, args.monitor_interval_ms, args.monitor_history)
     results = []
     for profile in args.profiles.split(","):
         if profile not in ("debug", "release"):
             parser.error("profiles must be debug or release")
-        developer = PROJECT / f".ecosystem/build/project/desktop/{profile}/default"
-        executable = build(runner, profile, developer)
+        developer = (getattr(args, profile + "_build") or
+                     PROJECT / f".ecosystem/build/project/desktop/{profile}/default").resolve()
+        executable = build(runner, profile, developer, args.monitor_prefix)
         (output / f"toolchain-{profile}.json").write_text(json.dumps({"executable_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(), "developer_cache": str(developer / "CMakeCache.txt"), "client_cache": str(output / "build" / profile / "CMakeCache.txt")}, indent=2) + "\n")
         for entry in corpus:
             job = {**entry, "mode": "probe"}
@@ -589,7 +671,7 @@ def main():
     for name, expected in environment["harness_sha256"].items():
         if hashlib.sha256((HERE / name).read_bytes()).hexdigest() != expected:
             raise RuntimeError("harness changed during measurement; do not pool these results")
-    return 1 if (output / "failures.jsonl").exists() else 0
+    return 1 if (output / "failures.jsonl").exists() or any(row.get("monitor", {}).get("returncode") for row in runner.records if row.get("monitor")) else 0
 
 
 if __name__ == "__main__":

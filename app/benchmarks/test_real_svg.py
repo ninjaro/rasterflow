@@ -23,6 +23,105 @@ class MeasurementTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
+    def test_observation_gaps_and_foreign_diagnostics_are_not_success(self):
+        from monitor_workload import WorkloadMonitor
+        text = ("process[42] state=IDLE cpu=unavailable\n"
+                "  heartbeat: none (no progress coverage)\n"
+                "process exited; attached-process exit code/signal unavailable\n"
+                "history retained=3 overwritten=0\n")
+        (self.root / "monitor.stdout").write_text(text)
+        session = WorkloadMonitor("/monitor", self.root, 50, 3, 2)
+        session.pid = 42
+        session.released = True
+        session.watcher = mock.Mock()
+        session.watcher.wait.return_value = 1
+        (self.root / "monitor.stderr").write_text("monitor: PID 42 observation=sample_unavailable\n")
+        result = session.finish()
+        self.assertEqual(result["returncode"], 1)
+        self.assertEqual(result["status"], "incomplete_resource_evidence")
+        self.assertEqual(result["unavailable_samples"], 1)
+        for diagnostic in ("fatal foreign error\n", "monitor: PID 99 observation=sample_unavailable\n"):
+            (self.root / "monitor.stderr").write_text(diagnostic)
+            with self.assertRaisesRegex(RuntimeError, "watcher failure"):
+                session.finish()
+        (self.root / "monitor.stderr").write_text("")
+        session.watcher.wait.return_value = 0
+        (self.root / "monitor.stdout").write_text(text.replace("state=IDLE", "state=STALLED_IDLE"))
+        with self.assertRaisesRegex(RuntimeError, "unexpected progress claim"):
+            session.finish()
+
+    def test_explicit_developer_build_does_not_use_stale_default(self):
+        output = self.root / "explicit-build"
+        developer = self.root / "current-debug"
+        arguments = ["run_real_svg.py", "--output", str(output), "--profiles", "debug",
+                     "--debug-build", str(developer), "--modes", "cold"]
+        with mock.patch.object(sys, "argv", arguments), \
+             mock.patch.object(bench, "specifications", return_value=[]), \
+             mock.patch.object(bench.subprocess, "check_output", return_value="6.11.2"), \
+             mock.patch.object(bench, "build", side_effect=RuntimeError("selected build")) as build:
+            with self.assertRaisesRegex(RuntimeError, "selected build"):
+                bench.main()
+        self.assertEqual(build.call_args.args[2], developer.resolve())
+
+    def test_monitor_dependency_is_only_an_opt_in_debug_host_link(self):
+        for enabled in (False, True):
+            output = self.root / f"build-{enabled}"
+            output.mkdir()
+            developer = self.root / "developer"
+            developer.mkdir(exist_ok=True)
+            (developer / "CMakeCache.txt").write_text("CMAKE_CXX_COMPILER:FILEPATH=/compiler\n")
+            runner = bench.Runner(output)
+            with mock.patch.object(runner, "run"):
+                bench.build(runner, "release", developer, "/real-sdk" if enabled else None)
+            text = (output / "client/CMakeLists.txt").read_text()
+            self.assertEqual("find_package(monitor" in text, enabled)
+            if enabled:
+                self.assertIn('if(CMAKE_BUILD_TYPE STREQUAL "Debug")', text)
+                self.assertIn("PRIVATE monitor::watchdog_client__client", text)
+                self.assertNotIn("watchdog_runtime", text)
+
+    def test_cancellation_requires_acknowledgement_not_just_withdrawal(self):
+        valid = {"canceled": True, "counters": {"canceled_operations": 1, "completed_sources": 1, "running_jobs": 0}}
+        bench.validate_result(valid, "cancel_source", 1)
+        for key in valid["counters"]:
+            broken = copy.deepcopy(valid)
+            broken["counters"].pop(key)
+            with self.assertRaisesRegex(ValueError, "acknowledgement"):
+                bench.validate_result(broken, "cancel_source", 1)
+
+    def test_monitoring_requires_explicit_sdk_and_history(self):
+        for arguments, message in ((["--producer"], "--monitor-prefix"),
+                                   (["--monitor", "/monitor", "--monitor-prefix", "/sdk"], "--monitor-history")):
+            output = self.root / "invalid-observation"
+            result = subprocess.run([sys.executable, str(bench.HERE / "run_real_svg.py"),
+                                     "--output", str(output), *arguments], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_monitoring_is_not_inherited_by_unrelated_commands_or_release(self):
+        for profile in (None, "release", "debug"):
+            output = self.root / str(profile)
+            output.mkdir()
+            runner = bench.Runner(output, producer=True)
+            runner.hosts[sys.executable] = profile
+            with mock.patch.dict(os.environ, RASTERFLOW_MONITOR="foreign", RASTERFLOW_MONITOR_GATE="1"):
+                folder = runner.run("environment", [sys.executable, "-c", "import os; print(os.environ.get('RASTERFLOW_MONITOR')); print(os.environ.get('RASTERFLOW_MONITOR_GATE'))"])
+            self.assertEqual((folder / "stdout").read_text().splitlines(),
+                             ["1" if profile == "debug" else "None", "None"])
+
+    def test_failed_observation_retains_commands_and_stops_child(self):
+        output = self.root / "failed-observer"
+        output.mkdir()
+        runner = bench.Runner(output, producer=True, monitor="/missing-monitor", history_capacity=3)
+        runner.hosts[sys.executable] = "debug"
+        with self.assertRaisesRegex(RuntimeError, "rendezvous"):
+            runner.run("exited-host", [sys.executable, "-c", "print('no endpoint')"], timeout=2)
+        record = json.loads((output / "commands.jsonl").read_text())
+        self.assertIn("rendezvous", record["controller_error"])
+        self.assertIsNone(record["monitor"])
+        self.assertEqual((Path(record["directory"]) / "stdout").read_text().strip(), "no endpoint")
+
     def test_preparation_intent_and_arrival_phase_are_explicit(self):
         corpus = [{"id": str(i), "input": f"/{i}.svg", "element": "", "xml_bytes": i + 1,
                    "xml_sha256": str(i) * 64} for i in range(3)]

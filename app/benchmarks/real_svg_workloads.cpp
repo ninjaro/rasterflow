@@ -1,3 +1,4 @@
+#include "monitor_host.hpp"
 #include "rasterflow/qt/image_service.hpp"
 #include "svg_fidelity.hpp"
 
@@ -138,6 +139,7 @@ QJsonObject counts(const image_service& service) {
     put("source_parse_us", o.metadata_parse_us);
     put("worker_render_us", o.worker_render_us);
     put("queue_wait_us", o.queue_wait_us);
+    put("canceled_operations", o.canceled_operations);
     return result;
 }
 
@@ -1924,10 +1926,51 @@ QJsonObject shutdown(const QJsonObject& job) {
     result["memory_after_close"] = memory();
     return result;
 }
+
+QJsonObject cancel_source(const QJsonObject& job) {
+    image_service service;
+    observation observer(service);
+    QObject owner;
+    auto* consumer = service.create_consumer(&owner);
+    const auto source = service.register_source(
+        source_content(read(job["input"].toString())), {},
+        rasterflow::preparation_intent::deferred
+    );
+    metadata_request readiness {
+        source, {}, rasterflow::job_operation::prepare_source, false
+    };
+    bool canceled = false;
+    QObject::connect(consumer, &image_consumer::images_changed, &owner, [&] {
+        if (!canceled && !source.is_ready()
+            && service.observations().scheduling.running_jobs != 0) {
+            canceled = true;
+            consumer->replace_desired({});
+            readiness.required = true;
+            consumer->replace_desired({}, { readiness });
+        }
+    });
+    consumer->replace_desired({}, { readiness });
+    prepare(service, source);
+    drain(service);
+    require(canceled, "source cancellation was not exercised");
+    require(
+        service.observations().canceled_operations == 1,
+        "canceled preparation was not acknowledged"
+    );
+    require(
+        service.observations().scheduling.completed_source_jobs == 1,
+        "canceled preparation published as accepted work"
+    );
+    return { { "canceled", canceled },
+             { "counters", counts(service) },
+             { "observed_maxima", observer.maxima },
+             { "memory_after", memory() } };
+}
 }
 
 int main(int argc, char** argv) {
     QGuiApplication application(argc, argv);
+    const monitor_host monitoring;
     try {
         require(argc == 2, "usage: rasterflow_real_svg_workloads JOB.json");
         const auto document
@@ -1943,11 +1986,13 @@ int main(int argc, char** argv) {
             ? phased_contention(job)
             : mode == QStringLiteral("fidelity")           ? fidelity(job)
             : mode == QStringLiteral("probe")              ? probe(job)
+            : mode == QStringLiteral("cancel_source")      ? cancel_source(job)
             : mode.startsWith(QStringLiteral("shutdown_")) ? shutdown(job)
                                                            : benchmark(job);
         std::cout
             << QJsonDocument(result).toJson(QJsonDocument::Compact).constData()
             << '\n';
+        monitoring.complete();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "workload failed: " << error.what() << '\n';

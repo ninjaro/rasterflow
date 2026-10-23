@@ -596,6 +596,12 @@ the service and its consumers usable. The Release service uses the ordinary
 scheduler directly and contains no recorder or event ring. No environment
 variable enables capture implicitly, and Peepbooth is not consulted.
 
+An executable host may independently opt into an external process observer.
+Rasterflow never starts that producer, assigns its progress channels or depends
+on its presence. Process RSS/CPU and liveness are distinct from per-request
+completion and Rasterflow's logical memory accounting. Aggregate worker activity
+does not establish the health of every independent operation.
+
 Packaging
 ---------
 
