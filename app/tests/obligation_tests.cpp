@@ -147,8 +147,7 @@ void image_service_tests::required_bypass_counts_survive_the_qt_handoff() {
 #endif
 }
 
-void image_service_tests::
-    required_bypass_counts_reset_when_qt_intent_changes() {
+void image_service_tests::bypass_counts_reset_with_intent() {
     image_service service(this, { 1, 1000000, 1 });
     QObject owner;
     auto* low = service.create_consumer(&owner);
@@ -299,8 +298,7 @@ void image_service_tests::required_obligations_keep_shared_sizes_independent() {
     QVERIFY(entries(service).empty());
 }
 
-void image_service_tests::
-    required_obligations_retire_on_target_and_owner_changes() {
+void image_service_tests::obligations_retire_with_targets_and_owners() {
     image_service service(this, { 1, 1000000, 1 });
     const auto source = service.register_source(
         source_bytes(), {}, rasterflow::preparation_intent::deferred
@@ -376,8 +374,7 @@ void image_service_tests::
     }
 }
 
-void image_service_tests::
-    required_obligations_retire_on_missing_and_failed_sources() {
+void image_service_tests::obligations_retire_with_missing_or_failed_sources() {
     for (const bool broken : { false, true }) {
         image_service service(this, { 1, 1000000, 1 });
         const auto source = service.register_source(

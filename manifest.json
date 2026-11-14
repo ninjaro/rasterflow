@@ -2,11 +2,10 @@
   "id": "rasterflow",
   "description": "Shared SVG raster preparation and demand scheduling.",
   "version": "0.1.0",
-  "cpp_standard": 20,
   "qt": {
     "minimum_version": "6.9"
   },
-  "facade": "core:core",
+  "facade": "demo:demo",
   "install_artifacts": [
     "core:core",
     "qt:qt"
@@ -33,10 +32,7 @@
       "entry": "tests/scheduler_tests.cpp",
       "dependencies": [
         "core:core"
-      ],
-      "tests": {
-        "qttest": false
-      }
+      ]
     },
     {
       "id": "qt:qt",
@@ -80,6 +76,15 @@
       "tests": {
         "qttest": true
       }
+    },
+    {
+      "id": "demo:demo",
+      "kind": "exe",
+      "root": "core/demo",
+      "name": "rasterflow_demo",
+      "dependencies": [
+        "core:core"
+      ]
     }
   ]
 }

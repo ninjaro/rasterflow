@@ -393,6 +393,13 @@ set(RASTERFLOW_CORE_CORE_RUNTIME_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/src/scheduler_trace.cpp
 )
+set(RASTERFLOW_DEMO_DEMO_HEADERS
+)
+set(RASTERFLOW_DEMO_DEMO_SOURCES
+)
+set(RASTERFLOW_DEMO_DEMO_RUNTIME_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/demo/src/main.cpp
+)
 add_library(core__core STATIC
     ${RASTERFLOW_CORE_CORE_HEADERS}
     ${RASTERFLOW_CORE_CORE_SOURCES}
@@ -415,6 +422,33 @@ target_compile_definitions(core__core
 )
 
 
+add_executable(demo__demo
+    ${RASTERFLOW_DEMO_DEMO_HEADERS}
+    ${RASTERFLOW_DEMO_DEMO_RUNTIME_SOURCES}
+)
+
+target_compile_features(demo__demo PRIVATE cxx_std_20)
+
+target_include_directories(demo__demo PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/demo/include
+)
+
+target_link_libraries(demo__demo PRIVATE
+    core__core
+)
+
+set_target_properties(demo__demo PROPERTIES OUTPUT_NAME rasterflow_demo)
+
+ecosystem_apply_defaults(demo__demo)
+
+target_compile_definitions(demo__demo
+        PRIVATE
+        ECOSYSTEM_PROJECT_VERSION="${PROJECT_VERSION}"
+)
+
+ecosystem_stage_assets(demo__demo)
+
+
 # The visitor name is generated state; the selected target keeps its identity.
 # Retire a previous link/copy before a new selection can build at the same path.
 foreach(facade_name mvp mvp.exe)
@@ -424,7 +458,7 @@ foreach(facade_name mvp mvp.exe)
     endif()
 endforeach()
 
-get_target_property(ECOSYSTEM_FACADE_TYPE core__core TYPE)
+get_target_property(ECOSYSTEM_FACADE_TYPE demo__demo TYPE)
 if(ECOSYSTEM_FACADE_TYPE STREQUAL "EXECUTABLE" AND NOT ANDROID)
     if(WIN32)
         set(ECOSYSTEM_FACADE_NAME mvp.exe)
@@ -434,7 +468,7 @@ if(ECOSYSTEM_FACADE_TYPE STREQUAL "EXECUTABLE" AND NOT ANDROID)
     file(GENERATE
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/ecosystem-facade-$<CONFIG>.cmake"
         CONTENT [=[
-set(source "$<TARGET_FILE:core__core>")
+set(source "$<TARGET_FILE:demo__demo>")
 set(destination "${FACADE_DIR}/${FACADE_NAME}")
 if(source STREQUAL destination)
     return()
@@ -452,7 +486,7 @@ file(WRITE "${FACADE_DIR}/CMakeFiles/ecosystem-${FACADE_NAME}.owned" "generated\
             "-DFACADE_DIR=${CMAKE_CURRENT_BINARY_DIR}"
             "-DFACADE_NAME=${ECOSYSTEM_FACADE_NAME}"
             -P "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/ecosystem-facade-$<CONFIG>.cmake"
-        DEPENDS core__core
+        DEPENDS demo__demo
         VERBATIM)
     set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES
         "${CMAKE_CURRENT_BINARY_DIR}/${ECOSYSTEM_FACADE_NAME}"
@@ -474,6 +508,12 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/profiling.hpp 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/core/include/rasterflow/scheduler_trace.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
+
+install(TARGETS demo__demo
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+)
 
 include(CMakePackageConfigHelpers)
 set(_rasterflow_package_dir "${CMAKE_CURRENT_BINARY_DIR}/rasterflow-package")
@@ -498,4 +538,3 @@ install(EXPORT rasterflowTargets NAMESPACE rasterflow::
 install(FILES "${_rasterflow_package_dir}/rasterflowConfig.cmake"
               "${_rasterflow_package_dir}/rasterflowConfigVersion.cmake"
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/rasterflow")
-

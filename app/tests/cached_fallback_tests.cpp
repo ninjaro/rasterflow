@@ -61,8 +61,7 @@ private:
 };
 }
 
-void image_service_tests::
-    cached_fallback_requires_explicit_coverage_and_is_read_only() {
+void image_service_tests::fallback_requires_coverage_without_mutation() {
     image_service service(this);
     QObject owner;
     auto* consumer = service.create_consumer(&owner);
@@ -215,8 +214,7 @@ void image_service_tests::cached_fallback_preserves_physical_geometry() {
     QCOMPARE(result.image.devicePixelRatio(), 1.0);
 }
 
-void image_service_tests::
-    cached_fallback_tracks_shared_owners_and_resize_revisions() {
+void image_service_tests::fallback_tracks_owners_and_resize_revisions() {
     image_service service(this);
     QObject owner;
     auto* first = service.create_consumer(&owner);
@@ -347,8 +345,7 @@ void image_service_tests::
     QVERIFY(service.observations().canceled_operations > 0U);
 }
 
-void image_service_tests::
-    cached_fallback_retains_pixels_after_eviction_and_shutdown() {
+void image_service_tests::fallback_outlives_eviction_and_shutdown() {
     auto service = std::make_unique<image_service>(this);
     QObject owner;
     auto* consumer = service->create_consumer(&owner);

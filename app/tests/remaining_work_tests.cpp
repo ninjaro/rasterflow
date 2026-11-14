@@ -58,7 +58,7 @@ private:
 };
 }
 
-void image_service_tests::remaining_work_is_read_only_and_dependency_ordered() {
+void image_service_tests::remaining_work_preserves_dependency_order() {
     image_service service(this);
     QObject owner;
     auto* consumer = service.create_consumer(&owner);
@@ -319,8 +319,7 @@ void image_service_tests::remaining_work_reports_missing_and_failed_stages() {
     QVERIFY(!work.preparation.observation);
 }
 
-void image_service_tests::
-    remaining_work_observations_are_conditional_and_size_scoped() {
+void image_service_tests::remaining_work_is_conditional_and_size_scoped() {
     image_service service(this, { 1, 1000000, 1000000 });
     QObject owner;
     auto* consumer = service.create_consumer(&owner);

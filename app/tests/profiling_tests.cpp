@@ -155,8 +155,7 @@ void image_service_tests::
     }
 }
 
-void image_service_tests::
-    profiles_stop_before_new_work_and_report_partial_cost() {
+void image_service_tests::profiles_stop_with_partial_cost() {
     image_service service(this);
     QObject owner;
     const auto source = deferred(service);
