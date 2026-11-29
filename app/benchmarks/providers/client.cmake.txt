@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.20)
+project(svg_provider_screen LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
+find_package(rasterflow CONFIG REQUIRED)
+find_package(KF6Svg CONFIG REQUIRED)
+find_package(KDEGames6 CONFIG REQUIRED)
+find_library(RESVG_LIBRARY resvg REQUIRED)
+find_path(RESVG_INCLUDE resvg/resvg.h REQUIRED)
+add_executable(provider_screen "${PROBE_SOURCE}")
+target_compile_features(provider_screen PRIVATE cxx_std_20)
+target_include_directories(provider_screen PRIVATE ${RESVG_INCLUDE})
+target_link_libraries(provider_screen PRIVATE Qt6::Widgets Qt6::Svg
+    rasterflow::qt__qt KF6::Svg KDEGames6 ${RESVG_LIBRARY})
