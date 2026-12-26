@@ -91,6 +91,15 @@ struct scheduler_limits {
     std::size_t maximum_jobs { 2 };
     std::uint64_t resident_bytes { 128ULL * 1024 * 1024 };
     std::uint64_t in_flight_bytes { 128ULL * 1024 * 1024 };
+    // Opt-in RF-SCHED-01 protection, positive when set. Unset keeps strict
+    // rank order; no default bound is chosen. A required obligation postponed
+    // this many times by other admissions (required bypasses plus speculative
+    // interference) becomes protected. Protected work precedes all unprotected
+    // work in protection order, and its dependency chain inherits that order.
+    // While the first protected candidate waits only for occupied capacity, no
+    // new work is admitted, so running jobs drain without preemption. This
+    // bounds overtaking, not elapsed latency or CPU share.
+    std::optional<std::uint64_t> required_bypass_bound {};
 };
 
 struct scheduler_observations {
@@ -107,6 +116,64 @@ struct scheduler_observations {
     std::size_t inspection_records {};
     std::uint64_t completed_inspection_jobs {};
     bool operator==(const scheduler_observations&) const = default;
+};
+
+// What the process should observe next, derived from current policy state.
+// Monitor-independent: a host adapter decides whether and how to publish it.
+// Only the expectation is interpreted; the counts are explanatory evidence.
+enum class progress_expectation {
+    // No admitted job and no unsatisfied required obligation. Speculative
+    // demand, satisfied targets and terminal failures expect nothing.
+    idle,
+    // At least one admitted job (required, speculative or awaiting its
+    // cancellation acknowledgement) must be acknowledged by the executor.
+    executor,
+    // Unsatisfied required work is admissible now, or waits for the owner's
+    // metadata-to-image handoff: the owner thread must dispatch or update.
+    owner,
+    // Nothing is running and every unsatisfied required frontier was refused
+    // by an admission budget: nothing advances until demand or limits change.
+    // This is resource admission delay, not a stalled worker.
+    admission
+};
+
+struct progress_evidence {
+    progress_expectation expectation { progress_expectation::idle };
+    std::size_t required_obligations {};
+    std::size_t admission_blocked {};
+    std::size_t running_jobs {};
+    std::size_t cancellation_pending {};
+    // Oldest unacknowledged admission. Job identities increase with admission,
+    // so a change means that job, not merely some job, was acknowledged.
+    std::optional<render_job_id> oldest_running_job {};
+    std::optional<std::int64_t> oldest_admitted_us {};
+    // Monotonic within one scheduler. Acknowledgements include failure and
+    // canceled completion; neither counter implies a successful raster.
+    std::uint64_t admitted_jobs {};
+    std::uint64_t acknowledged_jobs {};
+    bool operator==(const progress_evidence&) const = default;
+};
+
+struct progress_step {
+    bool expected {};
+    bool began {};
+    bool advanced {};
+    bool ended {};
+    bool operator==(const progress_step&) const = default;
+};
+
+// Host-side interpretation of successive evidence from one scheduler. Progress
+// is acknowledgement of the oldest admitted job, or admission while nothing was
+// running. A younger job completing cannot conceal an older unacknowledged one,
+// and idle or admission-blocked states never count as expected progress.
+class progress_tracker {
+public:
+    progress_step observe(const progress_evidence& current) noexcept;
+    // Forget the previous observation, e.g. before the scheduler retires.
+    void reset() noexcept;
+
+private:
+    std::optional<progress_evidence> previous_;
 };
 
 // Single-owner, clock-injected policy. The executor owns images, threads and
@@ -147,6 +214,8 @@ public:
     ) const;
     [[nodiscard]] std::vector<resource_id> take_evictions();
     [[nodiscard]] scheduler_observations observations() const;
+    // Owner-thread snapshot; reading never schedules or reconciles work.
+    [[nodiscard]] progress_evidence progress() const;
     void set_limits(scheduler_limits limits, std::int64_t now_us);
 
 private:
@@ -177,12 +246,18 @@ private:
         // Admission-order observations only; never inputs to rank/admission.
         std::uint64_t required_bypasses {};
         std::uint64_t speculative_interference {};
+        // Set once the opt-in bound is reached; persists with the ticket and
+        // orders protected work. Ignored while no bound is configured.
+        std::optional<std::uint64_t> protection {};
         void record_interference(bool required);
         bool operator==(const required_obligation&) const = default;
     };
 
     using obligation_key = std::pair<consumer_handle, obligation_target>;
     std::uint64_t next_ticket_ { 1 };
+    std::uint64_t next_protection_ { 1 };
+    // Promote obligations at the opt-in bound; true when any was promoted.
+    bool protect_obligations();
     std::map<obligation_key, required_obligation> obligations_;
     // Only adapters with logical intent spanning multiple policy requests use
     // this override. Direct Core callers derive intent from ordinary demands.
@@ -216,6 +291,7 @@ private:
     std::vector<resource_id> evictions_;
     std::uint64_t completed_ {};
     std::uint64_t failed_ {};
+    std::uint64_t acknowledged_ {};
 
     struct preparation_state {
         std::uint64_t working_bytes {};

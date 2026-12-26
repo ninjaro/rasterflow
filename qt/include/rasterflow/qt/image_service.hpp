@@ -332,6 +332,11 @@ public:
     [[nodiscard]] source_profile*
     start_profile(source_handle source, profile_plan plan, QObject* owner);
     [[nodiscard]] service_observations observations() const;
+    // Owner-thread expected-progress evidence for an optional host adapter.
+    // Admitted jobs stay outstanding until the owner thread receives their
+    // worker result, so a blocked owner thread also withholds acknowledgement.
+    // Rasterflow publishes nothing itself; destruction ends every expectation.
+    [[nodiscard]] progress_evidence progress() const;
     // Latest per-live-operation evidence; no retained event/size history.
     // Reading never schedules work. Estimates are advisory and uncalibrated.
     [[nodiscard]] std::optional<operation_cost_record> operation_cost_for(

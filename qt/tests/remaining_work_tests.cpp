@@ -380,3 +380,47 @@ void image_service_tests::remaining_work_handles_service_retirement() {
     QVERIFY(!retired.status.reason.isEmpty());
     QVERIFY(snapshot.revision.has_value());
 }
+
+void image_service_tests::
+    progress_follows_owner_acknowledgement_and_retirement() {
+    auto service = std::make_unique<image_service>(this);
+    QCOMPARE(service->progress().expectation, progress_expectation::idle);
+    QObject owner;
+    auto* consumer = service->create_consumer(&owner);
+    QCOMPARE(service->progress().expectation, progress_expectation::idle);
+    std::vector<progress_evidence> delivered;
+    const before_acknowledgement probe(*service, [&] {
+        if (service)
+            delivered.push_back(service->progress());
+    });
+    const auto request = desired(*service);
+    consumer->replace_desired({ request });
+    progress_tracker tracker;
+    QVERIFY(tracker.observe(service->progress()).began);
+    QCOMPARE(service->progress().expectation, progress_expectation::owner);
+    QTRY_VERIFY_WITH_TIMEOUT(!consumer->image_for(request).isNull(), 5000);
+    QVERIFY(!delivered.empty());
+    for (const auto& evidence : delivered) {
+        // A finished worker is unacknowledged until the owner thread runs.
+        QCOMPARE(evidence.expectation, progress_expectation::executor);
+        QVERIFY(evidence.oldest_running_job.has_value());
+    }
+    const auto settled = service->progress();
+    QCOMPARE(settled.expectation, progress_expectation::idle);
+    QCOMPARE(settled.acknowledged_jobs, settled.admitted_jobs);
+    QVERIFY(settled.admitted_jobs >= 2);
+    const auto step = tracker.observe(settled);
+    QVERIFY(step.advanced && step.ended && !step.expected);
+
+    // Host exit with admitted work: the service cancels and joins its own
+    // workers. The host retires its adapter first; nothing is published after.
+    consumer->replace_desired({ desired(*service, "blue") });
+    QCoreApplication::sendPostedEvents(service.get(), QEvent::MetaCall);
+    const auto exiting = service->progress();
+    QCOMPARE(exiting.expectation, progress_expectation::executor);
+    QVERIFY(exiting.running_jobs > 0);
+    QVERIFY(tracker.observe(exiting).began);
+    tracker.reset();
+    service.reset();
+    QCOMPARE(consumer->status_for(request).state, image_state::withdrawn);
+}

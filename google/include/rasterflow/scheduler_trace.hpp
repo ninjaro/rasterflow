@@ -3,6 +3,7 @@
 
 #include "rasterflow/detail/obligations.hpp"
 
+#include <iosfwd>
 #include <memory>
 
 namespace rasterflow::diagnostics {
@@ -86,6 +87,13 @@ struct replay_result {
 // a renderer, timer or worker. Incomplete captures are explicitly rejected.
 [[nodiscard]] replay_result replay(const scheduler_trace& trace);
 
+// The client arrival timeline of a capture as tab-separated text, one row per
+// recorded operation: demand shape, needed-time hints, dispatched jobs and
+// measured completions. Source ids appear as recorded; no pixels or source
+// bytes. A diagnostic export for comparing policies on real client demand,
+// not a persisted product format or a replay input.
+void write_arrivals(const scheduler_trace& trace, std::ostream& output);
+
 // A diagnostic decorator. The production policy and its decisions are shared;
 // no second scheduling implementation lives here. Capture is off by default,
 // starts only before the first operation, and is unavailable in NDEBUG builds.
@@ -124,6 +132,8 @@ public:
     ) const;
     using scheduler::canceled_jobs;
     using scheduler::observations;
+    // Unrecorded: a read-only snapshot has no policy input to replay.
+    using scheduler::progress;
     using scheduler::ready_size;
 
 private:

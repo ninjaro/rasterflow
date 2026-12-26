@@ -126,7 +126,7 @@ def measure_overhead(before, after, profile, arrivals, width, trials, output):
     runner = bench.Runner(output)
     client = output / "client"
     client.mkdir()
-    header = PROJECT / "core/tests/policy_workload.hpp"
+    header = PROJECT / "google/tests/policy_workload.hpp"
     (client / "probe.cpp").write_text('#include "' + header.as_posix() + '"\n' + r'''
 #include <charconv>
 #include <iostream>

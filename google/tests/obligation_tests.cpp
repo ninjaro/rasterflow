@@ -408,9 +408,231 @@ void recording_includes_ledger_without_unbounded_capture() {
     );
 }
 #endif
+
+using rasterflow::progress_expectation;
+
+progress_expectation expectation(const rasterflow::scheduler& policy) {
+    return policy.progress().expectation;
+}
+
+void progress_distinguishes_idle_admission_and_owner_work() {
+    rasterflow::scheduler policy({ 2, 1ULL << 30, 1000 });
+    check(
+        policy.progress() == rasterflow::progress_evidence {},
+        "fresh scheduler expects nothing"
+    );
+    const auto owner = policy.create_consumer();
+    policy.replace_desired(owner, {}, 1);
+    check(
+        expectation(policy) == progress_expectation::idle,
+        "an empty queue is legitimate idle"
+    );
+    policy.replace_desired(owner, { image("large", 100) }, 2);
+    check(
+        expectation(policy) == progress_expectation::owner
+            && policy.progress().required_obligations == 1,
+        "unevaluated required work waits for the owner to dispatch"
+    );
+    check(policy.dispatch(3).empty(), "oversized work is not admitted");
+    const auto blocked = policy.progress();
+    check(
+        blocked.expectation == progress_expectation::admission
+            && blocked.admission_blocked == 1 && blocked.running_jobs == 0
+            && blocked.admitted_jobs == 0,
+        "queued but refused work is admission delay, not a hung worker"
+    );
+    rasterflow::progress_tracker tracker;
+    check(
+        !tracker.observe(blocked).expected,
+        "admission delay never starts a progress expectation"
+    );
+    policy.set_limits({ 2, 1ULL << 30, 1ULL << 30 }, 4);
+    check(
+        expectation(policy) == progress_expectation::owner,
+        "a limit change hands the decision back to the owner"
+    );
+    check(tracker.observe(policy.progress()).began, "owner work began");
+    const auto job = policy.dispatch(5).at(0);
+    const auto running = policy.progress();
+    check(
+        running.expectation == progress_expectation::executor
+            && running.oldest_running_job == job.id
+            && running.oldest_admitted_us == 5 && running.admitted_jobs == 1,
+        "an admitted job expects executor acknowledgement"
+    );
+    check(tracker.observe(running).advanced, "owner admission is progress");
+    check(policy.complete(job.id, true, job.reserved_bytes, 6, 1), "accepted");
+    const auto settled = tracker.observe(policy.progress());
+    check(
+        settled.advanced && settled.ended && !settled.expected
+            && policy.progress().acknowledged_jobs == 1,
+        "the acknowledged job retires the expectation"
+    );
+    policy.replace_desired(
+        owner,
+        { { { "speculative", "face", {} }, { 20, 20 }, 1.0, false, 0, {} } }, 7
+    );
+    check(
+        expectation(policy) == progress_expectation::idle,
+        "unadmitted speculation is not expected progress"
+    );
+    const auto speculative = policy.dispatch(8).at(0);
+    check(
+        expectation(policy) == progress_expectation::executor
+            && policy.progress().required_obligations == 0,
+        "every admitted job, speculative included, owes acknowledgement"
+    );
+    check(
+        policy.complete(speculative.id, true, speculative.reserved_bytes, 9, 1),
+        "speculation accepted"
+    );
+    check(
+        expectation(policy) == progress_expectation::idle,
+        "completed speculation returns to idle"
+    );
+}
+
+void younger_completion_cannot_conceal_an_older_job() {
+    rasterflow::scheduler policy({ 2, 1ULL << 30, 1ULL << 30 });
+    const auto owner = policy.create_consumer();
+    policy.replace_desired(owner, { image("a"), image("b") }, 1);
+    rasterflow::progress_tracker tracker;
+    static_cast<void>(tracker.observe(policy.progress()));
+    const auto first = policy.dispatch(2);
+    check(first.size() == 2 && first[0].id < first[1].id, "both admitted");
+    // The older admission stalls; the younger one keeps completing.
+    const auto stuck = first[0];
+    const auto healthy = first[1];
+    const auto stuck_source = stuck.resource.source_id;
+    static_cast<void>(tracker.observe(policy.progress()));
+    for (int turn = 0; turn < 3; ++turn) {
+        const auto next = turn == 0 ? healthy : policy.dispatch(3).at(0);
+        check(
+            policy.complete(next.id, true, next.reserved_bytes, 4 + turn, 1),
+            "younger job completes"
+        );
+        const auto step = tracker.observe(policy.progress());
+        check(
+            step.expected && !step.advanced
+                && policy.progress().oldest_running_job == stuck.id,
+            "younger completions do not advance an older admission"
+        );
+        policy.replace_desired(
+            owner,
+            { image(stuck_source), image("next" + std::to_string(turn)) },
+            10 + turn
+        );
+    }
+    check(
+        policy.complete(stuck.id, true, stuck.reserved_bytes, 20, 1),
+        "older job acknowledged"
+    );
+    check(
+        tracker.observe(policy.progress()).advanced,
+        "only the oldest acknowledgement advances progress"
+    );
+}
+
+void cancellation_retry_and_retirement_have_explicit_progress() {
+    rasterflow::scheduler policy({ 1, 1ULL << 30, 1ULL << 30 });
+    const auto owner = policy.create_consumer();
+    policy.replace_desired(owner, { image() }, 1);
+    const auto job = policy.dispatch(2).at(0);
+    policy.replace_desired(owner, {}, 3);
+    const auto canceling = policy.progress();
+    check(
+        canceling.expectation == progress_expectation::executor
+            && canceling.cancellation_pending == 1
+            && canceling.required_obligations == 0,
+        "withdrawn work still owes its cancellation acknowledgement"
+    );
+    check(!policy.complete(job.id, true, 1, 4, 1), "canceled publication");
+    check(
+        expectation(policy) == progress_expectation::idle
+            && policy.progress().acknowledged_jobs == 1,
+        "canceled acknowledgement is progress, not success"
+    );
+
+    policy.replace_desired(owner, { image("broken") }, 5);
+    const auto failing = policy.dispatch(6).at(0);
+    check(!policy.complete(failing.id, false, 0, 7, 1), "failure");
+    check(
+        expectation(policy) == progress_expectation::idle,
+        "a terminal failure expects no further progress"
+    );
+    policy.replace_desired(owner, { image("broken") }, 8, false);
+    check(
+        expectation(policy) == progress_expectation::idle,
+        "a retained failure is not revived by a dependency refresh"
+    );
+    policy.replace_desired(owner, { image("broken") }, 9, true);
+    check(
+        expectation(policy) == progress_expectation::owner,
+        "an explicit retry is required owner work again"
+    );
+
+    const auto retry = policy.dispatch(10).at(0);
+    policy.retire_consumer(owner, 11);
+    check(
+        expectation(policy) == progress_expectation::executor
+            && policy.progress().cancellation_pending == 1,
+        "retirement keeps the admitted job until its acknowledgement"
+    );
+    check(!policy.complete(retry.id, true, 1, 12, 1), "retired publication");
+    const auto retired = policy.progress();
+    check(
+        retired.expectation == progress_expectation::idle
+            && retired.required_obligations == 0
+            && retired.admitted_jobs == retired.acknowledged_jobs,
+        "a retired consumer leaves no expectation behind"
+    );
+}
+
+void metadata_handoff_waits_for_the_owner() {
+    rasterflow::scheduler policy;
+    policy.prepare_source(
+        "source", 100, 1, rasterflow::preparation_intent::deferred
+    );
+    const auto owner = policy.create_consumer();
+    const auto desired = image();
+    access::replace_obligations(
+        policy, owner,
+        { { { desired.resource, job_operation::rasterize,
+              desired.physical_size },
+            job_operation::inspect_element } }
+    );
+    policy.replace_inspections(
+        owner, { { desired.resource, job_operation::inspect_element } }, 2
+    );
+    const auto prep = policy.dispatch(3).at(0);
+    check(policy.complete(prep.id, true, 0, 4, 1), "prepared");
+    const auto inspect = policy.dispatch(5).at(0);
+    check(policy.complete(inspect.id, true, 0, 6, 1), "inspected");
+    const auto handoff = policy.progress();
+    check(
+        handoff.expectation == progress_expectation::owner
+            && handoff.running_jobs == 0 && handoff.required_obligations == 1,
+        "an empty frontier is owner work, never idle or admission delay"
+    );
+#ifndef NDEBUG
+    rasterflow::diagnostics::recording_scheduler recorded;
+    recorded.start_recording();
+    const auto consumer = recorded.create_consumer();
+    recorded.replace_desired(consumer, { image() }, 1);
+    check(
+        recorded.progress().expectation == progress_expectation::owner,
+        "recording policy reports the same evidence"
+    );
+    static_cast<void>(recorded.finish_recording());
+#endif
+}
 }
 
 int obligation_test_groups() {
+    progress_distinguishes_idle_admission_and_owner_work();
+    younger_completion_cannot_conceal_an_older_job();
+    cancellation_retry_and_retirement_have_explicit_progress();
+    metadata_handoff_waits_for_the_owner();
     refresh_preserves_identity_without_affecting_priority();
     cold_images_and_registration_have_independent_owners();
     logical_intent_survives_metadata_handoff();
@@ -420,8 +642,8 @@ int obligation_test_groups() {
     canonical_order_and_invalid_replacement();
 #ifndef NDEBUG
     recording_includes_ledger_without_unbounded_capture();
-    return 8;
+    return 12;
 #else
-    return 7;
+    return 11;
 #endif
 }

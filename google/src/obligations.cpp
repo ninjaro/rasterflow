@@ -134,6 +134,7 @@ void scheduler::reconcile_obligations() {
             value.required_bypasses = old->second.required_bypasses;
             value.speculative_interference
                 = old->second.speculative_interference;
+            value.protection = old->second.protection;
         } else {
             if (next_ticket_ == std::numeric_limits<std::uint64_t>::max())
                 throw std::overflow_error(
@@ -143,6 +144,30 @@ void scheduler::reconcile_obligations() {
         }
     }
     obligations_ = std::move(live);
+}
+
+bool scheduler::protect_obligations() {
+    if (!limits_.required_bypass_bound)
+        return false;
+    const auto bound = *limits_.required_bypass_bound;
+    std::vector<required_obligation*> promoted;
+    for (auto& [key, value] : obligations_) {
+        static_cast<void>(key);
+        constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+        const auto postponed = value.required_bypasses
+            + std::min(value.speculative_interference,
+                       maximum - value.required_bypasses);
+        if (!value.protection && postponed >= bound)
+            promoted.push_back(&value);
+    }
+    // Simultaneous promotions keep arrival order.
+    std::ranges::sort(promoted, {}, &required_obligation::ticket);
+    for (auto* value : promoted) {
+        if (next_protection_ == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("required protection order exhausted");
+        value->protection = next_protection_++;
+    }
+    return !promoted.empty();
 }
 
 void detail::scheduler_access::replace_obligations(

@@ -33,6 +33,7 @@ private slots:
     void remaining_work_reports_missing_and_failed_stages();
     void remaining_work_is_conditional_and_size_scoped();
     void remaining_work_handles_service_retirement();
+    void progress_follows_owner_acknowledgement_and_retirement();
     void profiles_are_explicit_and_bounded();
     void profiles_report_missing_elements_without_fabricating_costs();
     void profiles_reuse_current_pixels_without_worker_budget();

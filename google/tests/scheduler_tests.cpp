@@ -1,6 +1,8 @@
 #include "scheduler_checks.hpp"
 
+#include <fstream>
 #include <iostream>
+#include <string>
 #include <string_view>
 
 int scheduler_trace_test_groups();
@@ -10,11 +12,20 @@ int bypass_test_groups();
 int bypass_model_examples(std::ostream& output);
 int fairness_order_oracle(std::istream& input, std::ostream& output);
 int fairness_oracle_test_groups();
+int sustained_arrival_experiment(
+    std::istream& input, const std::string& profile, std::ostream& output
+);
 
 using namespace scheduler_test;
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--sustained-arrivals") {
+            std::ifstream costs(argv[2]);
+            if (!costs)
+                throw std::invalid_argument("cannot open cost table");
+            return sustained_arrival_experiment(costs, argv[3], std::cout);
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--fairness-order")
             return fairness_order_oracle(std::cin, std::cout);
         if (argc == 2 && std::string_view(argv[1]) == "--bypass-examples")

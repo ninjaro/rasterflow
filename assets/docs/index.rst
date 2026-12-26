@@ -5,7 +5,7 @@ Rasterflow prepares immutable SVG images for in-process consumers. Its C++20
 core contains no Qt types or dependencies. The Qt layer supplies source
 inspection, raster workers, shared QImage storage and owner-thread delivery.
 
-The default ``mvp`` (``demo:demo``, under ``core/demo``) runs a headless public
+The default ``mvp`` (``demo:demo``, under ``google/demo``) runs a headless public
 scheduler example with a simulated executor. It demonstrates source readiness,
 demand, dispatch, completion and consumer retirement; it does not claim to render
 SVG pixels. The installed ``core:core`` and optional ``qt:qt`` SDK identities and

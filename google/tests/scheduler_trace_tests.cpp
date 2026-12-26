@@ -1,7 +1,10 @@
 #include "rasterflow/scheduler_trace.hpp"
 
 #include <algorithm>
+#include <sstream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 using rasterflow::diagnostics::recording_scheduler;
@@ -105,6 +108,103 @@ void disabled_recording_preserves_policy() {
         rejected = true;
     }
     check(rejected, "disabled capture is not a fabricated successful trace");
+}
+
+void arrivals_export_lists_client_timeline() {
+    using rasterflow::diagnostics::trace_event;
+    rasterflow::diagnostics::scheduler_trace trace;
+    trace.initial_limits.maximum_jobs = 2;
+    trace.dropped_events = 1;
+    trace.payload_bytes = 640;
+    auto required = request("deck\tone");
+    required.deadline_us = 900;
+    auto future = request("deck\tone");
+    future.required = false;
+    future.expected_use_us = 700;
+    trace_event create { 1, { trace_operation::create_consumer }, {} };
+    create.output.consumer = 4;
+    trace_event desire { 2, { trace_operation::replace_desired }, {} };
+    desire.input.consumer = 4;
+    desire.input.now_us = 50;
+    desire.input.images = { required, future };
+    desire.output.state.running_jobs = 0;
+    trace_event dispatch { 3, { trace_operation::dispatch }, {} };
+    dispatch.input.now_us = 60;
+    dispatch.output.jobs = {
+        { 7,
+          required.resource,
+          { 100, 100 },
+          50,
+          40000,
+          rasterflow::job_operation::rasterize },
+        { 8,
+          future.resource,
+          { 100, 100 },
+          55,
+          0,
+          rasterflow::job_operation::prepare_source },
+    };
+    dispatch.output.state.running_jobs = 2;
+    dispatch.output.state.in_flight_bytes = 40000;
+    trace_event done { 4, { trace_operation::complete }, {} };
+    done.input.job = 7;
+    done.input.now_us = 90;
+    done.input.elapsed_us = 25;
+    done.input.bytes = 40000;
+    done.input.success = true;
+    done.output.accepted = true;
+    done.output.state.resident_bytes = 40000;
+    done.output.error = "late\nnote";
+    trace_event prepare { 5, { trace_operation::prepare_source }, {} };
+    prepare.input.source_id = "deck\tone";
+    prepare.input.now_us = 95;
+    prepare.input.bytes = 2048;
+    trace.events = { create, desire, dispatch, done, prepare };
+    std::ostringstream text;
+    rasterflow::diagnostics::write_arrivals(trace, text);
+    std::istringstream lines(text.str());
+    std::vector<std::string> rows;
+    for (std::string line; std::getline(lines, line);)
+        rows.push_back(line);
+    check(rows.size() == 7, "one header pair plus one row per event");
+    check(
+        rows[0]
+            == "# rasterflow scheduler arrivals v1 events=5 dropped=1 "
+               "payload_bytes=640 maximum_jobs=2",
+        "capture completeness is stated before any row"
+    );
+    check(
+        std::ranges::count(rows[1], '\t') == 21
+            && std::ranges::count(rows[3], '\t') == 21
+            && std::ranges::count(rows[5], '\t') == 21,
+        "every row has the header's columns"
+    );
+    check(
+        rows[2].starts_with("1\tcreate_consumer\t0\t4\t"),
+        "created consumer handle comes from the recorded result"
+    );
+    check(
+        rows[3]
+            == "2\treplace_desired\t50\t4\t\t2\t1\t0\t900\t700"
+               "\t\t\t\t\t\t\t0\t0\t0\t0\t0\t",
+        "demand shape and earliest needed-time hints"
+    );
+    check(
+        rows[4].find("\t7:raster:50,8:source:55\t") != std::string::npos,
+        "dispatched jobs keep id, work and queue time"
+    );
+    check(
+        rows[5]
+            == "4\tcomplete\t90\t0\t\t0\t0\t0\t\t\t\t7\t25\t40000"
+               "\t1\t1\t0\t0\t0\t40000\t0\tlate note",
+        "measured completion and text-safe error"
+    );
+    check(
+        rows[6]
+            == "5\tprepare_source\t95\t0\tdeck one\t0\t0\t0"
+               "\t\t\t\t\t\t2048\t\t\t0\t0\t0\t0\t0\t",
+        "source registration keeps its working bytes and a text-safe id"
+    );
 }
 
 #ifndef NDEBUG
@@ -245,13 +345,14 @@ void release_rejects_capture() {
 
 int scheduler_trace_test_groups() {
     disabled_recording_preserves_policy();
+    arrivals_export_lists_client_timeline();
 #ifndef NDEBUG
     complete_recording_replays();
     limits_are_enforced_without_changing_work();
     capture_requires_full_initialization();
-    return 4;
+    return 5;
 #else
     release_rejects_capture();
-    return 2;
+    return 3;
 #endif
 }

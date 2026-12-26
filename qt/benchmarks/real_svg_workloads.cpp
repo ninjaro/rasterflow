@@ -12,9 +12,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
 #include <QSvgRenderer>
 #include <QThread>
 #include <QTimer>
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#elif defined(__linux__)
+#include <malloc.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1927,6 +1935,187 @@ QJsonObject shutdown(const QJsonObject& job) {
     return result;
 }
 
+// IMG03 parser residency. Allocator in-use bytes isolate what one QtSvg
+// renderer context keeps alive after load, element lookup and one render, the
+// quantity Rasterflow's logical accounting cannot estimate. Process footprint
+// and RSS stay separate: allocators keep freed pages, so neither is a heap
+// count. Everything runs on the owner thread, so glibc's main-arena statistics
+// cover it; worker-thread arenas and GPU/compositor memory are not measured.
+QJsonObject residency_sample() {
+    QJsonObject result;
+#if defined(__APPLE__)
+    malloc_statistics_t heap {};
+    malloc_zone_statistics(nullptr, &heap);
+    result["heap_bytes"] = static_cast<qint64>(heap.size_in_use);
+    task_vm_info_data_t info {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(
+            mach_task_self(), TASK_VM_INFO,
+            reinterpret_cast<task_info_t>(&info), &count
+        )
+        == KERN_SUCCESS) {
+        result["footprint_bytes"] = static_cast<qint64>(info.phys_footprint);
+        result["rss_bytes"] = static_cast<qint64>(info.resident_size);
+    }
+#elif defined(__linux__)
+    const auto heap = mallinfo2();
+    result["heap_bytes"] = static_cast<qint64>(heap.uordblks + heap.hblkhd);
+    const auto status = memory();
+    if (status.contains("rss_kib"))
+        result["rss_bytes"] = status["rss_kib"].toInteger() * 1024;
+#endif
+    return result;
+}
+
+QJsonObject parser_residency(const QJsonObject& job) {
+    const auto path = job["source"].toString();
+    const auto size_value = job["size"].toArray();
+    const QSize size(size_value.at(0).toInt(400), size_value.at(1).toInt(600));
+    require(size.isValid() && !size.isEmpty(), "invalid render size");
+    QStringList elements;
+    for (const auto& value : job["elements"].toArray())
+        elements.push_back(value.toString());
+
+    QJsonArray steps;
+    QElapsedTimer clock;
+    const auto mark = [&](const char* name, const qint64 elapsed_us) {
+        auto step = residency_sample();
+        step["step"] = name;
+        step["elapsed_us"] = elapsed_us;
+        steps.append(step);
+    };
+    const auto bytes = read(path);
+    require(!bytes.isEmpty(), "empty source");
+    mark("source_read", 0);
+
+    const auto load = [&] {
+        auto renderer = std::make_unique<QSvgRenderer>();
+        // Same options as the Rasterflow worker context.
+        renderer->setOptions(renderer->options() | QtSvg::DisableAnimations);
+        clock.restart();
+        renderer->load(bytes);
+        const auto elapsed = clock.nsecsElapsed() / 1000;
+        require(renderer->isValid(), "source did not parse");
+        return std::pair { std::move(renderer), elapsed };
+    };
+
+    auto [first, first_load_us] = load();
+    mark("context_1_loaded", first_load_us);
+
+    clock.restart();
+    QString rendered;
+    qint64 found = 0;
+    for (const auto& id : elements) {
+        if (!first->elementExists(id))
+            continue;
+        static_cast<void>(first->boundsOnElement(id));
+        ++found;
+        if (rendered.isEmpty())
+            rendered = id;
+    }
+    mark("context_1_metadata", clock.nsecsElapsed() / 1000);
+
+    {
+        QImage image(size, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        clock.restart();
+        {
+            QPainter painter(&image);
+            if (rendered.isEmpty())
+                first->render(&painter, QRectF(QPointF(), size));
+            else
+                first->render(&painter, rendered, QRectF(QPointF(), size));
+        }
+        mark("context_1_rendered", clock.nsecsElapsed() / 1000);
+    }
+    mark("render_target_released", 0);
+
+    auto [second, second_load_us] = load();
+    mark("context_2_loaded", second_load_us);
+    second.reset();
+    mark("context_2_released", 0);
+    first.reset();
+    mark("context_1_released", 0);
+
+    return { { "source", path },
+             { "source_bytes", static_cast<qint64>(bytes.size()) },
+             { "requested_elements", static_cast<qint64>(elements.size()) },
+             { "found_elements", found },
+             { "rendered",
+               rendered.isEmpty() ? QStringLiteral("<document>") : rendered },
+             { "render_size", QJsonArray { size.width(), size.height() } },
+             { "steps", steps } };
+}
+
+// IMG03 context lifetime through the real service: each worker keeps its last
+// parsed renderer in thread-local storage. Logical observations drop to zero
+// when the client releases the source; the allocator shows what the idle pool
+// threads still hold until they expire or parse another source.
+QJsonObject context_retention(const QJsonObject& job) {
+    const auto bytes = read(job["source"].toString());
+    QStringList elements;
+    for (const auto& value : job["elements"].toArray())
+        elements.push_back(value.toString());
+    require(!elements.isEmpty(), "context retention needs card elements");
+    QJsonArray steps;
+    QJsonArray idle;
+    for (const auto& value : job["idle_ms"].toArray())
+        idle.push_back(value.toInt());
+
+    const auto mark = [&](const char* name, const image_service* service) {
+        auto step = residency_sample();
+        step["step"] = name;
+        if (service)
+            step["counters"] = counts(*service);
+        steps.append(step);
+    };
+    const auto idle_for = [](const int milliseconds) {
+        QEventLoop loop;
+        QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    mark("start", nullptr);
+    {
+        image_service service;
+        QObject owner;
+        auto* consumer = service.create_consumer(&owner);
+        std::optional<source_handle> source
+            = service.register_source(source_content(bytes));
+        prepare(service, *source);
+        drain(service);
+        mark("source_prepared", &service);
+        std::vector<image_request> desired;
+        // A 2:3 card at the table's preview edge; only aspect matters here.
+        for (const auto& id : elements)
+            desired.push_back(request(*source, id, QRectF(0, 0, 2, 3), 336));
+        consumer->replace_desired(desired);
+        for (const auto& item : desired)
+            ready(service, consumer, item);
+        drain(service);
+        mark("rendered", &service);
+        consumer->replace_desired({});
+        // Requests own source handles too; release every client reference.
+        desired.clear();
+        source.reset();
+        drain(service);
+        evict(service);
+        mark("source_released", &service);
+        int elapsed = 0;
+        for (const auto& value : idle) {
+            const auto target = value.toInt();
+            idle_for(std::max(0, target - elapsed));
+            elapsed = std::max(elapsed, target);
+            auto name = QStringLiteral("idle_%1ms").arg(target).toUtf8();
+            mark(name.constData(), &service);
+        }
+    }
+    mark("service_destroyed", nullptr);
+    return { { "source", job["source"].toString() },
+             { "source_bytes", static_cast<qint64>(bytes.size()) },
+             { "elements", static_cast<qint64>(elements.size()) },
+             { "steps", steps } };
+}
+
 QJsonObject cancel_source(const QJsonObject& job) {
     image_service service;
     observation observer(service);
@@ -1984,9 +2173,12 @@ int main(int argc, char** argv) {
             : mode.startsWith(QStringLiteral("mixed")) ? mixed_contention(job)
             : mode.contains(QStringLiteral("_prefetch_"))
             ? phased_contention(job)
-            : mode == QStringLiteral("fidelity")           ? fidelity(job)
-            : mode == QStringLiteral("probe")              ? probe(job)
-            : mode == QStringLiteral("cancel_source")      ? cancel_source(job)
+            : mode == QStringLiteral("fidelity")         ? fidelity(job)
+            : mode == QStringLiteral("probe")            ? probe(job)
+            : mode == QStringLiteral("cancel_source")    ? cancel_source(job)
+            : mode == QStringLiteral("parser_residency") ? parser_residency(job)
+            : mode == QStringLiteral("context_retention")
+            ? context_retention(job)
             : mode.startsWith(QStringLiteral("shutdown_")) ? shutdown(job)
                                                            : benchmark(job);
         std::cout

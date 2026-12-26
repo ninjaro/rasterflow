@@ -649,6 +649,11 @@ void image_service::pump() {
     }
 }
 
+progress_evidence image_service::progress() const {
+    require_owner(this);
+    return implementation_->policy.progress();
+}
+
 service_observations image_service::observations() const {
     require_owner(this);
     auto result = implementation_->metrics;

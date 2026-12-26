@@ -15,7 +15,7 @@
       "id": "core:core",
       "kind": "static_lib",
       "name": "rasterflow_core",
-      "root": "core",
+      "root": "google",
       "owns": [
         "include",
         "src"
@@ -25,7 +25,7 @@
       "id": "core_tests:tests",
       "kind": "exe",
       "name": "rasterflow_core_tests",
-      "root": "core",
+      "root": "google",
       "owns": [
         "tests"
       ],
@@ -38,7 +38,7 @@
       "id": "qt:qt",
       "kind": "static_lib",
       "name": "rasterflow_qt",
-      "root": "app",
+      "root": "qt",
       "owns": [
         "include",
         "src",
@@ -60,7 +60,7 @@
       "id": "qt_tests:tests",
       "kind": "qt_app",
       "name": "rasterflow_qt_tests",
-      "root": "app",
+      "root": "qt",
       "owns": [
         "tests"
       ],
@@ -80,7 +80,7 @@
     {
       "id": "demo:demo",
       "kind": "exe",
-      "root": "core/demo",
+      "root": "google/demo",
       "name": "rasterflow_demo",
       "dependencies": [
         "core:core"

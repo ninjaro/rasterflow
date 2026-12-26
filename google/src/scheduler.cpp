@@ -47,11 +47,20 @@ std::uint64_t pixel_bytes(pixel_size size) {
         * static_cast<std::uint64_t>(size.height) * 4;
 }
 
+namespace {
+    void validate(const scheduler_limits& limits) {
+        if (limits.maximum_jobs == 0)
+            throw std::invalid_argument("maximum_jobs must be positive");
+        if (limits.required_bypass_bound == 0U)
+            throw std::invalid_argument(
+                "required_bypass_bound must be positive"
+            );
+    }
+}
+
 scheduler::scheduler(scheduler_limits limits)
     : limits_(limits) {
-    if (limits_.maximum_jobs == 0) {
-        throw std::invalid_argument("maximum_jobs must be positive");
-    }
+    validate(limits_);
 }
 
 consumer_handle scheduler::create_consumer() {
@@ -315,6 +324,10 @@ void scheduler::reconcile(std::int64_t now_us) {
 std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
     reconcile(now_us);
     clear_constraints();
+    // A limit change can make existing counts reach the bound.
+    static_cast<void>(protect_obligations());
+
+    constexpr auto unprotected = std::numeric_limits<std::uint64_t>::max();
 
     struct candidate {
         resource_id id;
@@ -328,6 +341,9 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
         std::int64_t expected_start {
             std::numeric_limits<std::int64_t>::max()
         };
+        // Oldest protected owner of this frontier, inherited through the
+        // preparation/inspection/raster chain. Unprotected sorts last.
+        std::uint64_t protection { unprotected };
     };
 
     std::vector<candidate> candidates;
@@ -479,15 +495,38 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
         }
         candidates.push_back(std::move(next));
     }
+    if (limits_.required_bypass_bound) {
+        std::map<std::pair<job_operation, resource_id>, std::uint64_t>
+            protected_frontiers;
+        for (const auto& [key, obligation] : obligations_) {
+            static_cast<void>(key);
+            if (!obligation.protection || !obligation.frontier)
+                continue;
+            const auto [entry, inserted] = protected_frontiers.try_emplace(
+                { *obligation.frontier, obligation.dependency },
+                *obligation.protection
+            );
+            if (!inserted)
+                entry->second = std::min(entry->second, *obligation.protection);
+        }
+        if (!protected_frontiers.empty())
+            for (auto& next : candidates)
+                if (const auto found
+                    = protected_frontiers.find({ next.operation, next.id });
+                    found != protected_frontiers.end())
+                    next.protection = found->second;
+    }
     std::ranges::sort(candidates, [](const auto& left, const auto& right) {
         return std::tuple(
-                   left.background, -static_cast<std::int64_t>(left.priority),
-                   left.latest_start, left.expected_start, left.queued_us,
+                   left.protection, left.background,
+                   -static_cast<std::int64_t>(left.priority), left.latest_start,
+                   left.expected_start, left.queued_us,
                    std::numeric_limits<std::size_t>::max() - left.fan_out,
                    left.id, left.operation
                )
             < std::tuple(
-                   right.background, -static_cast<std::int64_t>(right.priority),
+                   right.protection, right.background,
+                   -static_cast<std::int64_t>(right.priority),
                    right.latest_start, right.expected_start, right.queued_us,
                    std::numeric_limits<std::size_t>::max() - right.fan_out,
                    right.id, right.operation
@@ -531,6 +570,9 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
                 );
         }
     }
+    // A promotion during admission takes effect immediately. The newly
+    // protected work could not co-admit, so it drains capacity at once.
+    bool promoted = false;
     const auto account = [&](const render_job& admitted, bool required) {
         // One shared admission advances all owners of this frontier. Remove
         // it before counting so already admitted work never accrues bypasses.
@@ -556,10 +598,18 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
                         > limits_.in_flight_bytes - other->second))
                 obligation.record_interference(required);
         }
+        promoted = protect_obligations() || promoted;
+    };
+    // A protected candidate that fits alone but not beside running work drains
+    // capacity: every later candidate would postpone it, so admit nothing more.
+    // An operation that cannot fit alone gains no reservation.
+    const auto drains = [this](const candidate& next, std::uint64_t bytes) {
+        return next.protection != unprotected
+            && bytes <= limits_.in_flight_bytes;
     };
     std::vector<render_job> result;
     for (const auto& next : candidates) {
-        if (observed.running_jobs >= limits_.maximum_jobs) {
+        if (observed.running_jobs >= limits_.maximum_jobs || promoted) {
             break;
         }
         if (next.operation == job_operation::prepare_source) {
@@ -568,6 +618,8 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
                 || observed.in_flight_bytes
                     > limits_.in_flight_bytes - source.working_bytes) {
                 source.blocked = admission_constraint::in_flight_budget;
+                if (drains(next, source.working_bytes))
+                    break;
                 continue;
             }
             render_job job { next_job_++,
@@ -593,6 +645,8 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
             if (bytes > limits_.in_flight_bytes
                 || observed.in_flight_bytes > limits_.in_flight_bytes - bytes) {
                 state.blocked = admission_constraint::in_flight_budget;
+                if (drains(next, bytes))
+                    break;
                 continue;
             }
             render_job job { next_job_++,    next.id, {},
@@ -615,6 +669,8 @@ std::vector<render_job> scheduler::dispatch(std::int64_t now_us) {
         if (bytes > limits_.in_flight_bytes
             || observed.in_flight_bytes > limits_.in_flight_bytes - bytes) {
             state.blocked = admission_constraint::in_flight_budget;
+            if (drains(next, bytes))
+                break;
             continue;
         }
         if (next.background && bytes > state.bytes) {
@@ -711,6 +767,7 @@ bool scheduler::complete(
     for (auto& [id, source] : sources_) {
         static_cast<void>(id);
         if (source.running && source.running->id == job) {
+            ++acknowledged_;
             const bool canceled = source.cancel_requested;
             const bool accepted = success && !canceled;
             source.running.reset();
@@ -740,6 +797,7 @@ bool scheduler::complete(
         static_cast<void>(key);
         if (!state.running || state.running->id != job)
             continue;
+        ++acknowledged_;
         const bool accepted = success && !state.cancel_requested;
         state.finished = accepted;
         state.failed = !success && !state.cancel_requested;
@@ -761,6 +819,7 @@ bool scheduler::complete(
         if (!state.running || state.running->id != job) {
             continue;
         }
+        ++acknowledged_;
         const bool accepted = success && !state.cancel_requested;
         if (accepted) {
             state.ready = state.running->size;
@@ -905,10 +964,84 @@ scheduler_observations scheduler::observations() const {
     return result;
 }
 
-void scheduler::set_limits(scheduler_limits limits, std::int64_t now_us) {
-    if (limits.maximum_jobs == 0) {
-        throw std::invalid_argument("maximum_jobs must be positive");
+progress_evidence scheduler::progress() const {
+    progress_evidence result;
+    result.admitted_jobs = next_job_ - 1;
+    result.acknowledged_jobs = acknowledged_;
+    const auto observe = [&result](const auto& state) {
+        if (!state.running)
+            return;
+        ++result.running_jobs;
+        if (state.cancel_requested)
+            ++result.cancellation_pending;
+        if (!result.oldest_running_job
+            || state.running->id < *result.oldest_running_job) {
+            result.oldest_running_job = state.running->id;
+            result.oldest_admitted_us = state.running->admitted_at_us;
+        }
+    };
+    for (const auto& [id, state] : sources_) {
+        static_cast<void>(id);
+        observe(state);
     }
+    for (const auto& [key, state] : inspection_states_) {
+        static_cast<void>(key);
+        observe(state);
+    }
+    for (const auto& [id, state] : resources_) {
+        static_cast<void>(id);
+        observe(state);
+    }
+    bool admissible = false;
+    for (const auto& [key, obligation] : obligations_) {
+        static_cast<void>(key);
+        ++result.required_obligations;
+        // An empty frontier is the adapter's metadata-to-image handoff.
+        if (obligation.frontier
+            && constraint_for(obligation.dependency, *obligation.frontier)
+                != admission_constraint::none)
+            ++result.admission_blocked;
+        else
+            admissible = true;
+    }
+    if (result.running_jobs != 0)
+        result.expectation = progress_expectation::executor;
+    else if (admissible)
+        result.expectation = progress_expectation::owner;
+    else if (result.required_obligations != 0)
+        result.expectation = progress_expectation::admission;
+    return result;
+}
+
+progress_step
+progress_tracker::observe(const progress_evidence& current) noexcept {
+    const auto expects = [](const progress_evidence& evidence) {
+        return evidence.expectation == progress_expectation::executor
+            || evidence.expectation == progress_expectation::owner;
+    };
+    progress_step step { expects(current) };
+    if (!previous_) {
+        step.began = step.expected;
+    } else {
+        const auto& before = *previous_;
+        const bool was_expected = expects(before);
+        step.began = step.expected && !was_expected;
+        step.ended = !step.expected && was_expected;
+        // Admission while nothing ran is owner progress. Otherwise only the
+        // oldest outstanding job's acknowledgement changes its identity.
+        step.advanced = was_expected
+            && (before.oldest_running_job != current.oldest_running_job
+                || (!before.oldest_running_job
+                    && current.admitted_jobs != before.admitted_jobs));
+    }
+    previous_ = current;
+    return step;
+}
+
+void progress_tracker::reset() noexcept { previous_.reset(); }
+
+void scheduler::set_limits(scheduler_limits limits, std::int64_t now_us) {
+    validate(limits);
     limits_ = limits;
     clear_constraints();
     reconcile(now_us);
