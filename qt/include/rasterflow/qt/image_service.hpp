@@ -24,6 +24,8 @@ struct image_service_access;
 }
 
 namespace rasterflow::qt {
+/// A request for one source element at a target raster size. Consumers
+/// share work by resource identity, independently of subscription lifetime.
 struct image_request {
     source_handle source;
     QString element_id;
@@ -31,17 +33,19 @@ struct image_request {
     bool required { true };
     int priority {};
     std::optional<std::int64_t> deadline_us;
-    // Optional source-coordinate viewport. Cropping/framing is chosen by the
-    // client; the backend maps it uniformly, without stretching stored pixels.
+    /// Optional source-coordinate viewport. Cropping/framing is chosen by the
+    /// client; the backend maps it uniformly, without stretching stored pixels.
     QRectF viewport;
-    // Same service-local monotonic clock as deadlines, with no completion
-    // promise. Omit this hint for demand-now-only consumers.
+    /// Same service-local monotonic clock as deadlines, with no completion
+    /// promise. Omit this hint for demand-now-only consumers.
     std::optional<std::int64_t> expected_use_us {};
 
     [[nodiscard]] resource_id resource() const;
     bool operator==(const image_request&) const = default;
 };
 
+/// Request source readiness, bounds for one element, or the full element
+/// catalog without requesting pixels.
 struct metadata_request {
     source_handle source;
     QString element_id;
@@ -55,6 +59,8 @@ struct metadata_request {
     bool operator==(const metadata_request&) const = default;
 };
 
+/// Current state of one subscription. A resource constraint can prevent
+/// admission even when the source and element are valid.
 enum class image_state {
     withdrawn,
     preparing_source,
@@ -66,6 +72,8 @@ enum class image_state {
     resource_constrained
 };
 
+/// A constraint explains an admission limit. A reason can describe a failed
+/// source or render independently of resource availability.
 struct image_status {
     image_state state { image_state::withdrawn };
     admission_constraint constraint { admission_constraint::none };
@@ -74,15 +82,17 @@ struct image_status {
 
 enum class cached_image_state { unavailable, target_ready, usable_fallback };
 
+/// Distinguish a target-sized image from a smaller cached image that met
+/// the caller’s explicit minimum size.
 struct cached_image_result {
     cached_image_state state { cached_image_state::unavailable };
     QImage image;
     resource_id resource;
     pixel_size requested_size;
     std::optional<pixel_size> minimum_size {};
-    // Resident master geometry, even if it fails the supplied minimum.
+    /// Resident master geometry, even if it fails the supplied minimum.
     std::optional<pixel_size> actual_size {};
-    // Current intent in this consumer/service lifetime, not a freshness epoch.
+    /// Current intent in this consumer/service lifetime, not a freshness epoch.
     std::optional<std::uint64_t> revision {};
 };
 
@@ -109,9 +119,9 @@ enum class work_wait {
     preceding_raster
 };
 
-// Historical accepted work only, conditional on the recorded context and Qt
-// options recurring. Always observed, conditional and UNCALIBRATED; never a
-// duration remaining, an execution-context guarantee or a finish estimate.
+/// Historical accepted work only, conditional on the recorded context and Qt
+/// options recurring. Always observed, conditional and UNCALIBRATED; never a
+/// duration remaining, an execution-context guarantee or a finish estimate.
 struct conditional_cost_observation {
     operation_cost observed;
 };
@@ -120,22 +130,24 @@ struct operation_work {
     work_state state { work_state::not_needed };
     work_wait wait { work_wait::not_needed };
     admission_constraint constraint { admission_constraint::none };
-    // Unknown until an executor acknowledgement; metadata readiness is not
-    // worker affinity. Complete/cache/terminal stages need no further load.
+    /// Unknown until an executor acknowledgement; metadata readiness is not
+    /// worker affinity. Complete/cache/terminal stages need no further load.
     work_state context_loading { work_state::not_needed };
-    // A serving job has been admitted, not necessarily started on a worker.
-    // Obsolete/insufficient-size blocking jobs are not exposed as serving jobs.
+    /// A serving job has been admitted, not necessarily started on a worker.
+    /// Obsolete/insufficient-size blocking jobs are not exposed as serving jobs.
     std::optional<render_job> in_flight {};
-    // Only cache coverage or a serving admission establishes actual geometry.
+    /// Only cache coverage or a serving admission establishes actual geometry.
     std::optional<pixel_size> actual_size {};
     std::optional<conditional_cost_observation> observation {};
 };
 
+/// Describes outstanding operations for one request, including dependencies
+/// that may be shared with other consumers.
 struct request_work {
     resource_id resource;
     pixel_size requested_size;
-    // A value snapshot of this consumer's current intent. No retained source,
-    // QImage, callback, history or authority over later revisions.
+    /// A value snapshot of this consumer's current intent. No retained source,
+    /// QImage, callback, history or authority over later revisions.
     std::optional<std::uint64_t> revision {};
     image_status status {};
     operation_work preparation {};
@@ -145,8 +157,8 @@ struct request_work {
 
 class image_service;
 
-// Explicit representative points; physical sizes include DPR. Ordinary master
-// headroom/cache coverage still applies: actual size is reported separately.
+/// Explicit representative points; physical sizes include DPR. Ordinary master
+/// headroom/cache coverage still applies: actual size is reported separately.
 struct profile_target {
     QString element_id;
     QSize physical_size;
@@ -204,10 +216,10 @@ struct profile_result {
     std::vector<profile_point> points;
 };
 
-// In-memory, owner-thread observations only. One active point per profile;
-// jobs/dependencies use ordinary speculative consumers and caches. Cancellation
-// closes admission immediately, but finished waits for owned in-flight work to
-// acknowledge completion. Results retain no source bytes or images after stop.
+/// In-memory, owner-thread observations only. One active point per profile;
+/// jobs/dependencies use ordinary speculative consumers and caches. Cancellation
+/// closes admission immediately, but finished waits for owned in-flight work to
+/// acknowledge completion. Results retain no source bytes or images after stop.
 class source_profile final : public QObject {
     Q_OBJECT
 public:
@@ -232,24 +244,24 @@ private:
     friend class image_service;
 };
 
-// QObject ownership controls the subscription, independently of source
-// identity. Every method, including destruction, belongs to the service's owner
-// thread.
+/// QObject ownership controls the subscription, independently of source
+/// identity. Every method, including destruction, belongs to the service's owner
+/// thread.
 class image_consumer final : public QObject {
     Q_OBJECT
 public:
     ~image_consumer() override;
-    // Images implicitly inspect their own geometry. Explicit metadata demands
-    // support alias/framing queries and optional complete catalogs. Dependency
-    // refreshes can retain failures instead of retrying unrelated failed work.
+    /// Images implicitly inspect their own geometry. Explicit metadata demands
+    /// support alias/framing queries and optional complete catalogs. Dependency
+    /// refreshes can retain failures instead of retrying unrelated failed work.
     void replace_desired(
         std::vector<image_request> desired,
         std::vector<metadata_request> inspections = {}, bool retry_failed = true
     );
     [[nodiscard]] QImage image_for(const image_request& request) const;
-    // Read existing pixels only. No minimum means strict target coverage;
-    // an explicit positive physical-pixel floor permits a smaller master.
-    // Both dimensions must strictly exceed the floor, as with image_for.
+    /// Read existing pixels only. No minimum means strict target coverage;
+    /// an explicit positive physical-pixel floor permits a smaller master.
+    /// Both dimensions must strictly exceed the floor, as with image_for.
     [[nodiscard]] cached_image_result cached_image_for(
         const image_request& request, std::optional<QSize> minimum_size = {}
     ) const;
@@ -274,6 +286,7 @@ private:
     friend class image_service;
 };
 
+/// Snapshot of service activity. Observing the service does not initiate rendering.
 struct service_observations {
     scheduler_observations scheduling;
     std::uint64_t source_bytes {};
@@ -297,6 +310,9 @@ struct service_observations {
     std::uint64_t renderer_context_misses {};
 };
 
+/// Owns asynchronous preparation, raster jobs and the shared image cache.
+/// Access the service from its QObject thread. Consumers express demand
+/// while workers render independently of widget lifetimes.
 class image_service final : public QObject {
     Q_OBJECT
 public:
@@ -304,51 +320,54 @@ public:
         QObject* parent = nullptr, scheduler_limits limits = {}
     );
     ~image_service() override;
-    // Content identity is derived from the immutable bytes once per call.
-    // An optional client label describes a snapshot, not a path to be loaded.
-    // Reusing a live label for different bytes is rejected. Retired labels may
-    // be reused; content-only registration retains no alias history.
-    // Equal bytes share a source with or without client labels.
-    // Default registration explicitly requires readiness until completion or
-    // source retirement. Deferred registration schedules nothing by itself;
-    // consumer image/metadata requests own its preparation. A metadata request
-    // with prepare_source and an empty element requests readiness only.
-    // Registering equal bytes as required promotes a deferred source; deferred
-    // registration never withdraws another registration's readiness request.
+    /// Content identity is derived from the immutable bytes once per call.
+    /// An optional client label describes a snapshot, not a path to be loaded.
+    /// Reusing a live label for different bytes is rejected. Retired labels may
+    /// be reused; content-only registration retains no alias history.
+    /// Equal bytes share a source with or without client labels.
+    /// Default registration explicitly requires readiness until completion or
+    /// source retirement. Deferred registration schedules nothing by itself;
+    /// consumer image/metadata requests own its preparation. A metadata request
+    /// with prepare_source and an empty element requests readiness only.
+    /// Registering equal bytes as required promotes a deferred source; deferred
+    /// registration never withdraws another registration's readiness request.
     [[nodiscard]] source_handle register_source(
         const QByteArray& bytes, const QString& identity = {},
         preparation_intent intent = preparation_intent::required
     );
-    // Prepared content can cross threads and services. Metadata and consumer
-    // acceptance remain local to each service; no caller-supplied hash is
-    // trusted.
+    /// Prepared content can cross threads and services. Metadata and consumer
+    /// acceptance remain local to each service; no caller-supplied hash is
+    /// trusted.
     [[nodiscard]] source_handle register_source(
         const source_content& prepared, const QString& identity = {},
         preparation_intent intent = preparation_intent::required
     );
+    /// Create a subscription parented to owner on the service thread.
+    /// @throws std::invalid_argument if owner is null or belongs to another thread.
+    /// @throws std::logic_error if called outside the service thread.
     [[nodiscard]] image_consumer* create_consumer(QObject* owner);
-    // Never implicit. Use deferred registration for profile-only cold work;
-    // existing required registration/consumers retain their independent intent.
+    /// Never implicit. Use deferred registration for profile-only cold work;
+    /// existing required registration/consumers retain their independent intent.
     [[nodiscard]] source_profile*
     start_profile(source_handle source, profile_plan plan, QObject* owner);
     [[nodiscard]] service_observations observations() const;
-    // Owner-thread expected-progress evidence for an optional host adapter.
-    // Admitted jobs stay outstanding until the owner thread receives their
-    // worker result, so a blocked owner thread also withholds acknowledgement.
-    // Rasterflow publishes nothing itself; destruction ends every expectation.
+    /// Owner-thread expected-progress evidence for an optional host adapter.
+    /// Admitted jobs stay outstanding until the owner thread receives their
+    /// worker result, so a blocked owner thread also withholds acknowledgement.
+    /// Rasterflow publishes nothing itself; destruction ends every expectation.
     [[nodiscard]] progress_evidence progress() const;
-    // Latest per-live-operation evidence; no retained event/size history.
-    // Reading never schedules work. Estimates are advisory and uncalibrated.
+    /// Latest per-live-operation evidence; no retained event/size history.
+    /// Reading never schedules work. Estimates are advisory and uncalibrated.
     [[nodiscard]] std::optional<operation_cost_record> operation_cost_for(
         job_operation operation, const resource_id& resource
     ) const;
     [[nodiscard]] std::vector<operation_cost_record> operation_costs() const;
-    // Deadlines use this service-local monotonic microsecond clock.
+    /// Deadlines use this service-local monotonic microsecond clock.
     [[nodiscard]] std::int64_t now_us() const;
     void set_limits(scheduler_limits limits);
-    // Explicit, owner-thread Debug diagnostics. Start before source/consumer
-    // operations; finish returns a bounded native capture and releases history.
-    // NDEBUG builds reject these operations, and never construct a recorder.
+    /// Explicit, owner-thread Debug diagnostics. Start before source/consumer
+    /// operations; finish returns a bounded native capture and releases history.
+    /// NDEBUG builds reject these operations, and never construct a recorder.
     void start_debug_recording(diagnostics::trace_limits limits = {});
     [[nodiscard]] diagnostics::scheduler_trace finish_debug_recording();
 

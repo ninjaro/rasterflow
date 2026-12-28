@@ -3,21 +3,29 @@ set(RASTERFLOW_CORE_CORE_HEADERS
         ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/detail/obligations.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/operation_cost.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/profiling.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/render_job.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/scheduler.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/scheduler_progress.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/scheduler_trace.hpp
 )
 set(RASTERFLOW_CORE_CORE_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/obligations.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/operation_cost.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/profiling.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/src/render_job.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler_dispatch.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler_progress.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler_trace.cpp
 )
 set(RASTERFLOW_CORE_CORE_RUNTIME_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/obligations.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/operation_cost.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/profiling.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/src/render_job.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler_dispatch.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler_progress.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/google/src/scheduler_trace.cpp
 )
 set(RASTERFLOW_DEMO_DEMO_HEADERS

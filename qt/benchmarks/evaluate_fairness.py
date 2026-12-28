@@ -134,7 +134,7 @@ def scenarios(records, selection):
         groups[identity(row)].append(row)
     chosen = [items[selection % len(items)] for _, items in sorted(groups.items())]
     sources = len({r["source"] for r in chosen})
-    workers = 2  # measured Task 11/15 service configuration, not a new default
+    workers = 2  # match the measured two-worker service configuration
     for family in ("warm_stream", "cold_chain", "shared_switch", "memory_drain"):
         work = []
         nodes = {}

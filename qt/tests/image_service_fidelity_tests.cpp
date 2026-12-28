@@ -207,8 +207,8 @@ void image_service_tests::animated_svg_is_static() {
     );
     const QByteArray ending("</rect></svg>");
     const auto baseline = opening + rectangle + ending;
-    // Animation never specifies red. The old frame-zero attempt therefore
-    // cannot accidentally satisfy the base-attribute expectation by timing.
+    // The animation never specifies red. Sampling its first frame
+    // cannot satisfy the base-attribute expectation by timing.
     const QByteArray style(
         "<style>@keyframes pulse {from {fill:blue;} to {fill:green;}}"
         "#face {animation: pulse 0.01s infinite;}</style>"

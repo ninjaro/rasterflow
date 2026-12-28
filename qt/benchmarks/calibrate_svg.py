@@ -62,7 +62,6 @@ def card_source(workspace, name, elements):
     stem = workspace / "kcuckoounter/assets/sets/cards" / name
     metadata = json.loads(stem.with_suffix(".json").read_text())
     # Current authored face-card IDs use rank_suit; numbered cards use suit_rank.
-    # These are the same explicit alternatives considered by card_sheet.cpp.
     faces = {f"{suit}_{rank}" for suit in ("club", "diamond", "heart", "spade") for rank in range(1, 11)}
     faces |= {f"{rank}_{suit}" for suit in ("club", "diamond", "heart", "spade") for rank in ("jack", "queen", "king")}
     if not metadata["composition"]["standard_52_complete"] or not set(elements) <= faces:

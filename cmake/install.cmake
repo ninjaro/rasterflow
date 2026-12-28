@@ -55,7 +55,11 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/operation_co
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/profiling.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/render_job.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
+
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/scheduler.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
+
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/scheduler_progress.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/google/include/rasterflow/scheduler_trace.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rasterflow")
 

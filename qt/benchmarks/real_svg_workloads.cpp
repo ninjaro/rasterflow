@@ -1935,7 +1935,7 @@ QJsonObject shutdown(const QJsonObject& job) {
     return result;
 }
 
-// IMG03 parser residency. Allocator in-use bytes isolate what one QtSvg
+// Parser residency. Allocator in-use bytes isolate what one QtSvg
 // renderer context keeps alive after load, element lookup and one render, the
 // quantity Rasterflow's logical accounting cannot estimate. Process footprint
 // and RSS stay separate: allocators keep freed pages, so neither is a heap
@@ -2047,7 +2047,7 @@ QJsonObject parser_residency(const QJsonObject& job) {
              { "steps", steps } };
 }
 
-// IMG03 context lifetime through the real service: each worker keeps its last
+// Context lifetime through the real service. Each worker keeps its last
 // parsed renderer in thread-local storage. Logical observations drop to zero
 // when the client releases the source; the allocator shows what the idle pool
 // threads still hold until they expire or parse another source.

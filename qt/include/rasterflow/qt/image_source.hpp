@@ -15,8 +15,8 @@ class image_service;
 struct source_snapshot;
 struct source_content_data;
 
-// A thread-neutral immutable value. Construction isolates caller-owned buffers
-// and hashes once on the calling thread; registration does neither operation.
+/// A thread-neutral immutable value. Construction isolates caller-owned buffers
+/// and hashes once on the calling thread; registration does neither operation.
 class source_content {
 public:
     source_content() = default;
@@ -30,13 +30,15 @@ private:
     friend class image_service;
 };
 
+/// Shares a source snapshot. A valid handle alone does not imply that
+/// preparation, element inspection or catalog enumeration has completed.
 class source_handle {
 public:
     source_handle() = default;
     [[nodiscard]] bool is_valid() const;
     [[nodiscard]] bool is_ready() const;
-    // Reading metadata never schedules work. Unknown geometry must be requested
-    // through a consumer; catalogue availability is scoped to current demand.
+    /// Reading metadata never schedules work. Unknown geometry must be requested
+    /// through a consumer; catalogue availability is scoped to current demand.
     [[nodiscard]] bool is_inspected(const QString& element_id) const;
     [[nodiscard]] bool is_catalog_ready() const;
     [[nodiscard]] QString error() const;

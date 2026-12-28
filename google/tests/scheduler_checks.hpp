@@ -12,12 +12,13 @@ inline void require(bool condition, const char* message) {
     }
 }
 
-inline rasterflow::image_demand image(std::string source, int side = 100) {
+inline rasterflow::image_demand
+image(std::string source, int side = 100, int priority = 0) {
     return { { std::move(source), "face", "" },
              { side, side },
              1.0,
              true,
-             0,
+             priority,
              std::nullopt };
 }
 

@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -38,6 +40,29 @@ namespace service_detail {
 } // namespace service_detail
 
 using namespace service_detail;
+
+image_service::implementation::implementation(scheduler_limits limits)
+    : policy(limits) {
+    if (limits.maximum_jobs
+        > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument(
+            "worker limit exceeds Qt thread pool capacity"
+        );
+    }
+    clock.start();
+    pool.setMaxThreadCount(static_cast<int>(limits.maximum_jobs));
+    pool.setExpiryTimeout(30000);
+}
+
+void image_service::implementation::report_failure(
+    consumer_handle handle, const resource_id& id, const QString& element,
+    const QString& reason
+) {
+    if (reported_failures[handle].insert(id).second)
+        failures[handle].push_back(
+            { revisions.at(handle), element, reason }
+        );
+}
 
 resource_id image_request::resource() const {
     QStringList options;

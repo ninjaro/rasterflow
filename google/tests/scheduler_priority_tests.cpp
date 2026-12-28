@@ -7,8 +7,8 @@
 namespace scheduler_test {
 
 void priority_arrivals_expose_fairness_limit() {
-    // Characterize RF-SCHED-01's unresolved cross-priority fairness contract,
-    // not a desired starvation guarantee. No elapsed-time bound is assumed.
+    // Sustained higher-priority arrivals can defer lower-priority work
+    // indefinitely under strict priority. Check ordering without a clock bound.
     rasterflow::scheduler queue({ 1, 0, 100000 });
     const auto waiting = queue.create_consumer();
     const auto arriving = queue.create_consumer();
