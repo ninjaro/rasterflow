@@ -35,8 +35,8 @@ public:
         QFutureWatcher<rendered_image>* watcher {};
 
         struct profile_owner {
-            consumer_handle handle;
-            std::size_t point;
+            consumer_handle handle {};
+            std::size_t point {};
             bool charge {};
             bool shared {};
         };

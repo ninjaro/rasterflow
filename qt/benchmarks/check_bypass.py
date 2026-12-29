@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare non-enforcing native accounting with Task 17's unprotected model.
+"""Compare non-enforcing native accounting with the unprotected reference model.
 
 Only shared eligibility semantics are compared. Core's speculative admissions,
 coalesced sizing and Qt handoff gaps have separate native regressions.

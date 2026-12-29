@@ -268,7 +268,8 @@ void limits_are_enforced_without_changing_work() {
         check(!replay(trace).matched, "truncation cannot pass replay");
     }
     recording_scheduler policy;
-    policy.start_recording({ 10, sizeof(rasterflow::diagnostics::trace_event) }
+    policy.start_recording(
+        { 10, sizeof(rasterflow::diagnostics::trace_event) }
     );
     const auto consumer = policy.create_consumer();
     auto large = request(std::string(100000, 'x'));

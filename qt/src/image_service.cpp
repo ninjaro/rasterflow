@@ -59,9 +59,7 @@ void image_service::implementation::report_failure(
     const QString& reason
 ) {
     if (reported_failures[handle].insert(id).second)
-        failures[handle].push_back(
-            { revisions.at(handle), element, reason }
-        );
+        failures[handle].push_back({ revisions.at(handle), element, reason });
 }
 
 resource_id image_request::resource() const {

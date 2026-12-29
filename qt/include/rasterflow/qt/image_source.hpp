@@ -37,8 +37,9 @@ public:
     source_handle() = default;
     [[nodiscard]] bool is_valid() const;
     [[nodiscard]] bool is_ready() const;
-    /// Reading metadata never schedules work. Unknown geometry must be requested
-    /// through a consumer; catalogue availability is scoped to current demand.
+    /// Reading metadata never schedules work. Unknown geometry must be
+    /// requested through a consumer; catalogue availability is scoped to
+    /// current demand.
     [[nodiscard]] bool is_inspected(const QString& element_id) const;
     [[nodiscard]] bool is_catalog_ready() const;
     [[nodiscard]] QString error() const;

@@ -134,7 +134,8 @@ struct operation_work {
     /// worker affinity. Complete/cache/terminal stages need no further load.
     work_state context_loading { work_state::not_needed };
     /// A serving job has been admitted, not necessarily started on a worker.
-    /// Obsolete/insufficient-size blocking jobs are not exposed as serving jobs.
+    /// Obsolete/insufficient-size blocking jobs are not exposed as serving
+    /// jobs.
     std::optional<render_job> in_flight {};
     /// Only cache coverage or a serving admission establishes actual geometry.
     std::optional<pixel_size> actual_size {};
@@ -217,9 +218,10 @@ struct profile_result {
 };
 
 /// In-memory, owner-thread observations only. One active point per profile;
-/// jobs/dependencies use ordinary speculative consumers and caches. Cancellation
-/// closes admission immediately, but finished waits for owned in-flight work to
-/// acknowledge completion. Results retain no source bytes or images after stop.
+/// jobs/dependencies use ordinary speculative consumers and caches.
+/// Cancellation closes admission immediately, but finished waits for owned
+/// in-flight work to acknowledge completion. Results retain no source bytes or
+/// images after stop.
 class source_profile final : public QObject {
     Q_OBJECT
 public:
@@ -245,8 +247,8 @@ private:
 };
 
 /// QObject ownership controls the subscription, independently of source
-/// identity. Every method, including destruction, belongs to the service's owner
-/// thread.
+/// identity. Every method, including destruction, belongs to the service's
+/// owner thread.
 class image_consumer final : public QObject {
     Q_OBJECT
 public:
@@ -286,7 +288,8 @@ private:
     friend class image_service;
 };
 
-/// Snapshot of service activity. Observing the service does not initiate rendering.
+/// Snapshot of service activity. Observing the service does not initiate
+/// rendering.
 struct service_observations {
     scheduler_observations scheduling;
     std::uint64_t source_bytes {};
@@ -343,11 +346,13 @@ public:
         preparation_intent intent = preparation_intent::required
     );
     /// Create a subscription parented to owner on the service thread.
-    /// @throws std::invalid_argument if owner is null or belongs to another thread.
+    /// @throws std::invalid_argument if owner is null or belongs to another
+    /// thread.
     /// @throws std::logic_error if called outside the service thread.
     [[nodiscard]] image_consumer* create_consumer(QObject* owner);
     /// Never implicit. Use deferred registration for profile-only cold work;
-    /// existing required registration/consumers retain their independent intent.
+    /// existing required registration/consumers retain their independent
+    /// intent.
     [[nodiscard]] source_profile*
     start_profile(source_handle source, profile_plan plan, QObject* owner);
     [[nodiscard]] service_observations observations() const;
@@ -366,8 +371,9 @@ public:
     [[nodiscard]] std::int64_t now_us() const;
     void set_limits(scheduler_limits limits);
     /// Explicit, owner-thread Debug diagnostics. Start before source/consumer
-    /// operations; finish returns a bounded native capture and releases history.
-    /// NDEBUG builds reject these operations, and never construct a recorder.
+    /// operations; finish returns a bounded native capture and releases
+    /// history. NDEBUG builds reject these operations, and never construct a
+    /// recorder.
     void start_debug_recording(diagnostics::trace_limits limits = {});
     [[nodiscard]] diagnostics::scheduler_trace finish_debug_recording();
 

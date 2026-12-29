@@ -69,9 +69,9 @@ struct progress_step {
 };
 
 /// Host-side interpretation of successive evidence from one scheduler. Progress
-/// is acknowledgement of the oldest admitted job, or admission while nothing was
-/// running. A younger job completing cannot conceal an older unacknowledged one,
-/// and idle or admission-blocked states never count as expected progress.
+/// is acknowledgement of the oldest admitted job, or admission while nothing
+/// was running. A younger job completing cannot conceal an older unacknowledged
+/// one, and idle or admission-blocked states never count as expected progress.
 class progress_tracker {
 public:
     progress_step observe(const progress_evidence& current) noexcept;

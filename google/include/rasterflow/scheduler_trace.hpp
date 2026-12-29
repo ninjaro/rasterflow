@@ -83,8 +83,9 @@ struct replay_result {
     std::string reason;
 };
 
-/// Replays policy, including supplied completion durations and ordering, without
-/// a renderer, timer or worker. Incomplete captures are explicitly rejected.
+/// Replays policy, including supplied completion durations and ordering,
+/// without a renderer, timer or worker. Incomplete captures are explicitly
+/// rejected.
 [[nodiscard]] replay_result replay(const scheduler_trace& trace);
 
 /// The client arrival timeline of a capture as tab-separated text, one row per

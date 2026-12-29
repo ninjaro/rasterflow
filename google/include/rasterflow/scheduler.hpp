@@ -79,7 +79,7 @@ public:
 
 private:
     struct candidate;
-    std::vector<candidate> ranked_jobs(std::int64_t now_us) const;
+    [[nodiscard]] std::vector<candidate> ranked_jobs(std::int64_t now_us) const;
 
     /// Internal intent identity is independent of temporary dependency jobs.
     struct obligation_target {

@@ -34,9 +34,10 @@ struct operation_cost {
 
 /// Disjoint intervals of this operation, not the original application's entire
 /// request. Dependency readiness is first observed by the owner-thread policy.
-/// Worker elapsed contains the measured load/validation/inspection/raster parts;
-/// never add those parts to worker elapsed again. Owner completion excludes
-/// later notification delivery, client painting and screen presentation.
+/// Worker elapsed contains the measured load/validation/inspection/raster
+/// parts; never add those parts to worker elapsed again. Owner completion
+/// excludes later notification delivery, client painting and screen
+/// presentation.
 struct operation_latency {
     std::optional<std::int64_t> dependency_wait_us {};
     std::optional<std::int64_t> admission_wait_us {};

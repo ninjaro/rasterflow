@@ -527,8 +527,8 @@ policy dispatch the service checks current time and completed-cost accounting;
 a bounded timer also wakes profiles blocked on resource capacity. A worker-only
 budget cannot time out work that never fits the existing resource limits.
 
-Worker accounting uses Task 11's elapsed_for measurements, not CPU time or a
-learned estimate. Each operation newly owned at admission is charged once at its
+Worker accounting uses elapsed_for measurements of wall time. It excludes
+CPU time and learned estimates. Each operation newly owned at admission is charged once at its
 full worker duration, including context-miss loading and canceled work. Shared
 new work is charged conservatively and separately identified by shared_worker_us;
 overlapping profiles must not sum their ledgers as unique process work. Work

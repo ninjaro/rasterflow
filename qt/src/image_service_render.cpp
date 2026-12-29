@@ -14,7 +14,8 @@
 #if QT_VERSION == QT_VERSION_CHECK(6, 10, 0)
 // This Qt patch dereferences a null animator when DisableAnimations is set.
 // Keep the static contract; do not ship an APK known to crash during parsing.
-#error "Qt SVG 6.10.0 crashes with DisableAnimations; select a fixed Qt kit (verified: 6.11.2)."
+#error                                                                         \
+    "Qt SVG 6.10.0 crashes with DisableAnimations; select a fixed Qt kit (verified: 6.11.2)."
 #endif
 
 namespace rasterflow::qt::service_detail {

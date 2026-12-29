@@ -33,7 +33,8 @@ struct resource_id {
 using consumer_handle = std::uint64_t;
 using render_job_id = std::uint64_t;
 
-/// Source preparation and element discovery use the same worker capacity as rasterization.
+/// Source preparation and element discovery use the same worker capacity as
+/// rasterization.
 enum class job_operation {
     prepare_source,
     inspect_element,

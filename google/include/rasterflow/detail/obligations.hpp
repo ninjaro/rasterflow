@@ -8,9 +8,9 @@ class recording_scheduler;
 }
 
 namespace rasterflow::detail {
-/// Internal adapter/diagnostic access, not a client scheduling API. Owner-thread
-/// snapshots retain identities only, never sources, images or historical
-/// tickets.
+/// Internal adapter/diagnostic access, not a client scheduling API.
+/// Owner-thread snapshots retain identities only, never sources, images or
+/// historical tickets.
 struct scheduler_access {
     using target = scheduler::obligation_target;
     using intent = scheduler::obligation_intent;

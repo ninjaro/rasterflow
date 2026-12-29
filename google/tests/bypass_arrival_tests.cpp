@@ -1,6 +1,7 @@
 #include "bypass_checks.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -195,21 +196,20 @@ int sustained_arrival_experiment(
              << static_cast<double>(value) / 1000.0;
         return text.str();
     };
-    const auto percentile
-        = [&](std::vector<std::int64_t> values, double fraction) {
-              std::ranges::sort(values);
-              const auto index = static_cast<std::size_t>(
-                  fraction * static_cast<double>(values.size() - 1) + 0.5
-              );
-              return milliseconds(values.at(index));
-          };
+    const auto percentile = [&](std::vector<std::int64_t> values,
+                                double fraction) {
+        std::ranges::sort(values);
+        const auto index = static_cast<std::size_t>(
+            std::llround(fraction * static_cast<double>(values.size() - 1))
+        );
+        return milliseconds(values.at(index));
+    };
     output << "profile\tload\tbound\turgent_p50_ms\turgent_p95_ms\t"
               "urgent_p99_ms\tpersistent_first_ms\tpersistent_last_ms\t"
               "stream_after_persistent_ms\tovertakes\n";
     for (const double load : { 0.9, 1.1 }) {
         // Two workers complete 2/mean jobs per microsecond at full load.
-        const auto interval
-            = static_cast<std::int64_t>(mean / 2.0 / load + 0.5);
+        const auto interval = std::llround(mean / 2.0 / load);
         for (const auto bound : { std::optional<std::uint64_t> {},
                                   std::optional<std::uint64_t> { 1 },
                                   std::optional<std::uint64_t> { 2 },

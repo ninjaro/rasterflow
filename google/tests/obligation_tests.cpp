@@ -501,8 +501,8 @@ void younger_completion_cannot_conceal_an_older_job() {
     const auto first = policy.dispatch(2);
     check(first.size() == 2 && first[0].id < first[1].id, "both admitted");
     // The older admission stalls; the younger one keeps completing.
-    const auto stuck = first[0];
-    const auto healthy = first[1];
+    const auto& stuck = first[0];
+    const auto& healthy = first[1];
     const auto stuck_source = stuck.resource.source_id;
     static_cast<void>(tracker.observe(policy.progress()));
     for (int turn = 0; turn < 3; ++turn) {
