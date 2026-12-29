@@ -1,0 +1,9 @@
+{
+  "ecosystem_repository": "ninecosystem/ecosystem",
+  "ecosystem_ref": "a541c074cae69aa5949e8d312e0a9f17409ae5c5",
+  "thin_tool_repository": "ninecosystem/ecosystem",
+  "thin_tool_sha": "a541c074cae69aa5949e8d312e0a9f17409ae5c5",
+  "thin_apt_packages": "qt6-base-dev qt6-svg-dev libclang-rt-23-dev",
+  "thin_pages": "deploy",
+  "thin_coverage": true
+}
