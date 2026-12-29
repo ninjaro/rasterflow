@@ -198,11 +198,10 @@ void image_service_tests::operation_costs_attribute_shared_work() {
         );
         const auto time = rasterflow::elapsed_for(record.latest);
         QVERIFY(record.latest.renderer_options);
-        QVERIFY(
-            (*record.latest.renderer_options
-             & static_cast<std::uint64_t>(QtSvg::DisableAnimations))
-            != 0
+        const auto disabled = static_cast<std::uint64_t>(
+            (QtSvg::DisableCSSAnimations | QtSvg::DisableSMILAnimations).toInt()
         );
+        QCOMPARE(*record.latest.renderer_options & disabled, disabled);
         QVERIFY(time.worker_elapsed_us);
         QVERIFY(time.dependency_wait_us);
         QVERIFY(time.admission_wait_us);

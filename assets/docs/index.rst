@@ -31,8 +31,10 @@ effects do not apply. Pixels do not depend on elapsed time or a sampled frame.
 Whole documents and individual elements use the same interpretation, including
 after source switching, cache eviction or delivery to multiple consumers.
 
-Each worker configures its own QSvgRenderer with QtSvg::DisableAnimations before
-loading content. Other instance options are preserved. Rasterflow never changes
+Each worker disables animations on its own QSvgRenderer before loading content.
+Qt 6.10 and 6.11.0 require the individual CSS and SMIL flags to avoid a null
+animator during loading. Other versions use QtSvg::DisableAnimations.
+Other instance options are preserved. Rasterflow never changes
 process-wide Qt defaults or environment variables, and does not affect renderers
 owned by its callers. Frame-zero setters are not a substitute for this option.
 The option is available in Qt 6.9 and newer; older Qt builds receive an explicit

@@ -14,9 +14,28 @@
 #include <stdexcept>
 
 namespace svg_fidelity {
+inline void configure_static(QSvgRenderer& renderer) {
+    auto options = renderer.options();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)                                   \
+    && QT_VERSION < QT_VERSION_CHECK(6, 11, 1)
+    // Keep Qt's animator allocated on versions affected by the loader crash.
+    options.setFlag(QtSvg::DisableAnimations, false);
+    options.setFlag(QtSvg::DisableCSSAnimations);
+    options.setFlag(QtSvg::DisableSMILAnimations);
+#else
+    options.setFlag(QtSvg::DisableAnimations);
+#endif
+    renderer.setOptions(options);
+}
+
+inline bool static_options(const QSvgRenderer& renderer) {
+    return renderer.options().testFlag(QtSvg::DisableCSSAnimations)
+        && renderer.options().testFlag(QtSvg::DisableSMILAnimations);
+}
+
 inline bool load_static(QSvgRenderer& renderer, const QByteArray& bytes) {
     // An independent direct-Qt oracle, configured before parsing any SVG.
-    renderer.setOptions(renderer.options() | QtSvg::DisableAnimations);
+    configure_static(renderer);
     return renderer.load(bytes);
 }
 
@@ -24,8 +43,7 @@ inline QImage reference(
     QSvgRenderer& renderer, const QString& element, QSize size,
     QRectF viewport = {}
 ) {
-    if (!renderer.isValid()
-        || !renderer.options().testFlag(QtSvg::DisableAnimations)
+    if (!renderer.isValid() || !static_options(renderer)
         || (!element.isEmpty() && !renderer.elementExists(element)))
         throw std::runtime_error("invalid direct Qt reference source/element");
     const auto geometry = element.isEmpty() ? renderer.viewBoxF()

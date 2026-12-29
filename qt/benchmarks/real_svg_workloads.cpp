@@ -544,8 +544,7 @@ QJsonObject fidelity(const QJsonObject& job) {
     return { { "mode", "fidelity" },
              { "input_animation_markup", animation_markup },
              { "animated", direct.animated() },
-             { "static_reference",
-               direct.options().testFlag(QtSvg::DisableAnimations) },
+             { "static_reference", svg_fidelity::static_options(direct) },
              { "qt_svg_options",
                static_cast<qint64>(direct.options().toInt()) },
              { "direct_qt_repeats", reference_repeats },
@@ -1991,7 +1990,7 @@ QJsonObject parser_residency(const QJsonObject& job) {
     const auto load = [&] {
         auto renderer = std::make_unique<QSvgRenderer>();
         // Same options as the Rasterflow worker context.
-        renderer->setOptions(renderer->options() | QtSvg::DisableAnimations);
+        svg_fidelity::configure_static(*renderer);
         clock.restart();
         renderer->load(bytes);
         const auto elapsed = clock.nsecsElapsed() / 1000;

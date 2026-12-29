@@ -11,12 +11,6 @@
 #if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
 #error "Rasterflow static SVG rendering requires Qt 6.9 or newer."
 #endif
-#if QT_VERSION == QT_VERSION_CHECK(6, 10, 0)
-// This Qt patch dereferences a null animator when DisableAnimations is set.
-// Keep the static contract; do not ship an APK known to crash during parsing.
-#error                                                                         \
-    "Qt SVG 6.10.0 crashes with DisableAnimations; select a fixed Qt kit (verified: 6.11.2)."
-#endif
 
 namespace rasterflow::qt::service_detail {
 rendered_image render(
@@ -56,9 +50,17 @@ rendered_image render(
         // Static interpretation must precede parsing, including source
         // geometry and catalogue work. Preserve other instance options;
         // never alter Qt's process-wide defaults or the environment.
-        context.renderer->setOptions(
-            context.renderer->options() | QtSvg::DisableAnimations
-        );
+        auto options = context.renderer->options();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)                                   \
+    && QT_VERSION < QT_VERSION_CHECK(6, 11, 1)
+        // These Qt versions dereference a null animator on load with the
+        // aggregate flag. Disable both supported formats individually.
+        options.setFlag(QtSvg::DisableAnimations, false);
+        options |= QtSvg::DisableSMILAnimations | QtSvg::DisableCSSAnimations;
+#else
+        options |= QtSvg::DisableAnimations;
+#endif
+        context.renderer->setOptions(options);
         context.renderer->load(source->bytes);
         context.content_id = source->content_id;
         result.timing.renderer_load_us = timer.nsecsElapsed() / 1000;
